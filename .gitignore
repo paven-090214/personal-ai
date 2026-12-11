@@ -1,4 +1,5 @@
 CLAUDE.md
 docs/*.md
 history.json
+memory.json
 __pycache__/
