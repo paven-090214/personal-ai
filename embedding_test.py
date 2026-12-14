@@ -59,12 +59,10 @@ documents = [
     "우리 집 강아지 이름은 미르야",
     "오늘 GPU 온도가 80도까지 올라갔어",
     "나는 로컬 LLM을 개발하고 있다.",
-    "오늘 실버 팰리스라는 게임이 출시했어 재밌더라"
+    "12월 14일에 실버 팰리스라는 게임이 출시했어 재밌더라"
 ]
 
-query = "재미있는 게임 하고싶어"
-
-results = []
+query = ""
 
 # 1. 인덱싱: 문서를 미리 벡터로 (처음에 한 번)
 def build_index(documents):
@@ -87,9 +85,10 @@ def top_k_search(query, index, k=3, threshold=0.5):
     results.sort(reverse=True)
     return results[:k]
 
-index = build_index(documents)  # 한 번만
+if __name__ == "__main__":
+    index = build_index(documents)  # 한 번만
 
-print("질문 : " + query)
+    print("질문 : " + query)
 
-for score, doc in top_k_search(query, index):
-    print(round(score, 3), doc)
+    for score, doc in top_k_search(query, index):
+        print(round(score, 3), doc)
