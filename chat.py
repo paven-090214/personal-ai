@@ -1,6 +1,7 @@
 import json
 import urllib.request
 
+from Chunking_test import chunk_by_heading
 from embedding_test import get_embedding, build_index, top_k_search
 from datetime import datetime
 from pathlib import Path
@@ -13,6 +14,8 @@ SYSTEM = {
 - 시간이나 날짜가 필요하면 반드시 get_time 도구를 쓴다.
 - 선생님이 자신의 정보(이름, 취향, 생일, 목표 등)를 말하거나 기억해 달라고 하면 반드시 remember 도구로 저장한다.
 - 이미 기억하고 있는 내용은 다시 저장하지 않는다.
+- 선생님의 공부 자료, 로드맵, 코드에 대해 물으면 search_files 도구로 찾아보고 대답한다.
+- 도구 결과에 없는 내용을 확인했다고 말하지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
 """,
 }
 
@@ -43,7 +46,41 @@ def remember(fact):
     return "저장했음"
 
 
-FUNCTIONS = {"get_time": get_time, "calculate": calculate, "remember": remember}
+DOC_FILES = [("README.md", "### "), ("docs/ROADMAP.md", "## ")]  # (파일, 자를 제목)
+
+
+def load_docs():
+    chunks = []
+    for name, heading in DOC_FILES:
+        text = (Path(__file__).parent / name).read_text(encoding="utf-8")
+        for part in chunk_by_heading(text, heading):
+            if len(part) >= 50:                      # 제목만 있는 짧은 조각은 버림
+                chunks.append(f"[{name}] {part}")    # 출처를 앞에 붙임
+    return chunks
+
+
+DOC_INDEX = build_index(load_docs())  # 시작할 때 한 번만 임베딩
+
+BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
+
+
+def search_files(keyword):
+    results = []
+    # recursive glob : 특정 폴더와 그 하위 폴더까지 탐색하면서 조건에 맞는 파일이나 폴더를 찾는 기능
+    for path in BASE.rglob("*"): 
+        if path.suffix not in (".md", ".py"):
+            continue                          # .md, .py만 검색
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, line in enumerate(lines):
+            if keyword in line: # 이 줄에 keyword가 있으면
+                results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}") # "파일:줄번호: 내용" 형태로
+    if not results:
+        return "찾지 못했음"
+    return "\n".join(results[:10]) # 너무 많으면 10개까지만
+
+
+FUNCTIONS = {"get_time": get_time, "calculate": calculate, "remember": remember,
+             "search_files": search_files}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -84,15 +121,32 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_files",
+            "description": "선생님의 프로젝트 폴더에 있는 .md, .py 파일에서 키워드가 들어간 줄을 찾는다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {"type": "string", "description": "찾을 단어. 예: MCP"},
+                },
+                "required": ["keyword"],
+            },
+        },
+    },
 ]
 
 def ask_model(messages, query):
     results = top_k_search(query, MEMORY_INDEX, k=3, threshold=None)
     facts = "\n".join("- " + fact for score, fact in results)
     print("  [기억 검색]", [fact for score, fact in results])
+    doc_results = top_k_search(query, DOC_INDEX, k=3, threshold=None)
+    docs = "\n\n".join(doc for score, doc in doc_results)
+    print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
     system = {
         "role": "system",
-        "content": SYSTEM["content"] + "\n# 선생님에 대한 기억\n" + facts,
+        "content": SYSTEM["content"] + "\n# 선생님에 대한 기억\n" + facts + "\n# 선생님의 프로젝트 자료\n" + docs,
     }
 
     recent = messages[-20:]  # 최근 메시지 20개만
