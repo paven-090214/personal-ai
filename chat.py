@@ -1,5 +1,7 @@
 import json
 import urllib.request
+
+from embedding_test import get_embedding, build_index, top_k_search
 from datetime import datetime
 from pathlib import Path
 
@@ -32,11 +34,12 @@ def load_memory():
         return json.loads(MEMORY.read_text(encoding="utf-8"))
     return []
 
-
+MEMORY_INDEX = build_index(load_memory())  # 시작할 때 한 번만 임베딩
 def remember(fact):
     facts = load_memory()
     facts.append(fact)
     MEMORY.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
+    MEMORY_INDEX.append((fact, get_embedding(fact)))  # 새 기억도 바로 검색되게
     return "저장했음"
 
 
@@ -83,8 +86,10 @@ TOOLS = [
     },
 ]
 
-def ask_model(messages):
-    facts = "\n".join("- " + fact for fact in load_memory())
+def ask_model(messages, query):
+    results = top_k_search(query, MEMORY_INDEX, k=3, threshold=None)
+    facts = "\n".join("- " + fact for score, fact in results)
+    print("  [기억 검색]", [fact for score, fact in results])
     system = {
         "role": "system",
         "content": SYSTEM["content"] + "\n# 선생님에 대한 기억\n" + facts,
@@ -103,7 +108,7 @@ def ask_model(messages):
     # encode()는 JSON 문자열을 HTTP 요청에 사용할 바이트 데이터로 변환
 
     req = urllib.request.Request(
-        "http://127.0.0.1:11434/api/embed",
+        "http://127.0.0.1:11434/api/chat",
         data=body,
         headers={"Content-Type": "application/json"},
     )
@@ -128,7 +133,7 @@ while True:
     messages.append({"role": "user", "content": text})
 
     while True:
-        reply = ask_model(messages)
+        reply = ask_model(messages, text)
         reply.pop("thinking", None)
         messages.append(reply)
 
