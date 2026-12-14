@@ -16,6 +16,8 @@ SYSTEM = {
 - 이미 기억하고 있는 내용은 다시 저장하지 않는다.
 - 선생님의 공부 자료, 로드맵, 코드에 대해 물으면 search_files 도구로 찾아보고 대답한다.
 - 도구 결과에 없는 내용을 확인했다고 말하지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
+- 선생님이 기억을 지워 달라고 하면 반드시 forget 도구를 쓴다. 도구 결과에 '삭제했음'이 없으면 지웠다고 말하지 않는다.
+21  - forget에서 선생님이 마음을 바꿔 지우지 않기로 한 것이니, 그대로 남겨 뒀다고만 말한다.
 """,
 }
 
@@ -44,6 +46,31 @@ def remember(fact):
     MEMORY.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
     MEMORY_INDEX.append((fact, get_embedding(fact)))  # 새 기억도 바로 검색되게
     return "저장했음"
+
+def forget(fact):
+    results = top_k_search(fact, MEMORY_INDEX, k=3, threshold=None)
+    if not results:
+        return "지울 기억이 없음"
+
+    print("  [승인 필요] 지울 기억의 번호를 고르세요.")
+    for i, (score, memory) in enumerate(results):
+        print(f"    {i + 1}. {memory}")
+    answer = input("  번호 (취소는 n): ")
+    
+    # isdigit() : 문자열이 숫자로만 이루어졌다면 TRUE 반환
+    if not answer.isdigit() or not 1 <= int(answer) <= len(results):
+        return "취소됨: 선생님이 지우지 않기로 선택해서 기억을 그대로 남겨 두었음."
+    target = results[int(answer) - 1][1]
+
+    facts = load_memory()
+    facts.remove(target) # 파이썬 배열에서 삭제
+    MEMORY.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8") # 파일에서 삭제
+
+    for i, (memory, vector) in enumerate(MEMORY_INDEX):
+        if memory == target:
+            del MEMORY_INDEX[i]  # 검색 목록에서도 빼기
+            break
+    return "삭제했음: " + target
 
 
 DOC_FILES = [("README.md", "### "), ("docs/ROADMAP.md", "## ")]  # (파일, 자를 제목)
@@ -80,7 +107,7 @@ def search_files(keyword):
 
 
 FUNCTIONS = {"get_time": get_time, "calculate": calculate, "remember": remember,
-             "search_files": search_files}
+             "search_files": search_files, "forget": forget}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -132,6 +159,20 @@ TOOLS = [
                     "keyword": {"type": "string", "description": "찾을 단어. 예: MCP"},
                 },
                 "required": ["keyword"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "forget",
+            "description": "선생님에 대해 저장한 기억 하나를 지운다. 실행 전에 선생님의 승인을 받는다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fact": {"type": "string", "description": "지울 기억의 내용. 예: 선생님의 홈서버 사양"},
+                },
+                "required": ["fact"],
             },
         },
     },
