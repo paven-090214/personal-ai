@@ -95,18 +95,20 @@ def ask_model(messages):
         recent = recent[1:]  # 내 질문부터 시작하게 맞춤
     body = json.dumps({
         "model": "gemma4:12b",
-        "messages": [system] + recent,
+        "messages": [system] + recent, # 두 리스트를 합치는 작업
         "tools": TOOLS,  # 도구 설명서도 같이 보냄
-        "stream": False,
+        "stream": False, # 실시간 토큰 출력 여부
         "options": {"num_ctx": 8192},
     }).encode()
+    # encode()는 JSON 문자열을 HTTP 요청에 사용할 바이트 데이터로 변환
 
     req = urllib.request.Request(
-        "http://localhost:11434/api/chat",
+        "http://127.0.0.1:11434/api/embed",
         data=body,
         headers={"Content-Type": "application/json"},
     )
 
+    # 이 함수의 최종 반환값은 문자열이 아니라 AI의 메시지 정보를 담은 딕셔너리
     with urllib.request.urlopen(req) as res:
         return json.load(res)["message"]
 
