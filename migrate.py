@@ -1,10 +1,11 @@
-import os
 import re
 import sys
 from pathlib import Path
 
+from database import connect
+
 import psycopg
-from dotenv import load_dotenv
+
 
 MIGRATIONS = Path(__file__).parent / "db" / "migrations"
 
@@ -69,19 +70,7 @@ def baseline(db, version):
 
 
 if __name__ == "__main__":
-    load_dotenv(Path(__file__).with_name(".env"))
-    try:
-        db = psycopg.connect(
-            host=os.getenv("DB_HOST"),
-            port=os.getenv("DB_PORT"),
-            dbname=os.getenv("DB_NAME"),
-            user=os.getenv("DB_USER"),
-            password=os.getenv("DB_PASSWORD"),
-            autocommit=True,
-        )
-    except psycopg.OperationalError:
-        print("DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
-        raise SystemExit
+    db = connect()
 
     if len(sys.argv) == 3 and sys.argv[1] == "--baseline":
         baseline(db, int(sys.argv[2]))

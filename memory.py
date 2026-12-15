@@ -1,0 +1,92 @@
+import psycopg
+
+from embedding import get_embedding
+
+DB = None  # chat.py가 init()으로 연결을 넣어 줌
+
+
+def init(db):
+    global DB
+    DB = db
+
+    
+def search_memory(query, k=3):
+    q = str(get_embedding(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
+    try:
+        return DB.execute(
+            """
+            SELECT id, content, 1 - (embedding <=> %s::vector) AS score
+            FROM memories
+            WHERE deleted_at IS NULL
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (q, q, k),
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return []
+
+
+def remember(fact):
+    try:
+        cur = DB.execute(
+            "INSERT INTO memories (content, embedding) VALUES (%s, %s::vector) "
+            "ON CONFLICT (content) WHERE deleted_at IS NULL DO NOTHING",
+            # 보이는 기억 중에 같은 content가 있으면 넘어가라
+            (fact, str(get_embedding(fact))),
+        )
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
+    if cur.rowcount == 0:
+        return "이미 있음: 같은 기억이 이미 저장되어 있음"
+    return "저장했음"
+
+def forget(fact):
+    results = search_memory(fact, k=1)  # 가장 비슷한 기억 1개만
+    if not results:
+        return "지울 기억이 없음"
+    memory_id, target, score = results[0]
+    print(f"  [삭제 점수] {score:.3f}")  # 확인용
+    if score < 0.8:
+        return "지울 기억이 없음: 비슷한 기억이 없음"
+
+    try:
+        cur = DB.execute(
+            "UPDATE memories SET deleted_at = now() "
+            "WHERE id = %s AND deleted_at IS NULL",
+            (memory_id,),
+        )
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 지우지 못했음"
+    if cur.rowcount == 0:
+        return "지울 기억이 없음: 이미 지워진 기억임"
+    return "삭제했음: " + target
+
+
+def restore(fact):
+    q = str(get_embedding(fact))
+    try:
+        row = DB.execute(
+            """
+            UPDATE memories SET deleted_at = NULL
+            WHERE id = (
+                SELECT id FROM memories
+                WHERE deleted_at IS NOT NULL
+                  AND 1 - (embedding <=> %s::vector) >= 0.8
+                ORDER BY embedding <=> %s::vector
+                LIMIT 1
+            )
+            RETURNING content, 1 - (embedding <=> %s::vector)
+            """,
+            (q, q, q),
+        ).fetchone()
+    # 숨김 문장과 같은 문장이 이미 존재하는 경우 발생하는 예외
+    except psycopg.errors.UniqueViolation:
+        return "복구하지 않음: 같은 기억이 이미 보이는 상태로 있음"
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음"
+    if row is None:
+        return "복구할 기억이 없음: 지운 기억 중에 비슷한 것이 없음"
+    print(f"  [복구 점수] {row[1]:.3f}")  # 확인용
+    return "복구했음: " + row[0]

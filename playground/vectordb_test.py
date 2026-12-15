@@ -4,16 +4,11 @@ from dotenv import load_dotenv
 import json
 from pathlib import Path
 
-load_dotenv(Path(__file__).parent / ".env")
+ROOT = Path(__file__).parent.parent  # C:\AI (playground의 한 칸 위)
+load_dotenv(ROOT / ".env")
 
 # psycopg : 예시로 JSP의 mySQL Driver
 import psycopg
-
-try:
-    DB = psycopg.connect(host="127.0.0.1", port=15433, dbname="personal_ai", user="ai", autocommit=True)
-except psycopg.OperationalError:
-    print("기억 DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
-    raise SystemExit # 실행을 하지 않고, 프로그램을 끝냄
 
 from embedding_test import get_embedding
 
@@ -27,7 +22,7 @@ with psycopg.connect(
 ) as conn:
 
     # 1. 넣기
-    facts = json.loads(Path(__file__).with_name("memory.json").read_text(encoding="utf-8"))
+    facts = json.loads((ROOT / "memory.json").read_text(encoding="utf-8"))
     # Python이 Ollama에게 임베딩을 만들어 달라고 부탁, DB에 삽입
     # (python)바이트로 변경 후 전달 -> (ollama) 문자열로 변경 -> 임베딩 -> 바이트로 변경 -> (python) 받아서 db에 처리
     for fact in facts:

@@ -1,20 +1,21 @@
-from migrate import migrate
-import os
-import psycopg
-from dotenv import load_dotenv
-
 import json
 import urllib.request
-
-from Chunking_test import chunk_by_heading
-from embedding_test import get_embedding, build_index, top_k_search
 from datetime import datetime
 from pathlib import Path
+
+import docs_search
+import memory
+from database import connect
+from migrate import migrate
 
 
 SYSTEM = {
     "role": "system",
     "content": (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf-8") + """
+
+# 생각하는 법
+- 선생님이 무엇을 할지 물으면, 그 일의 목적과 그 목적을 이루는 데 필요한 조건을 먼저 따져 보고 대답한다.
+
 # 도구
 - 계산은 아무리 쉬워도 직접 하지 말고 반드시 calculate 도구를 쓴다.
 - 시간이나 날짜가 필요하면 반드시 get_time 도구를 쓴다.
@@ -41,139 +42,9 @@ def calculate(expression):
         return "오류: 숫자와 + - * / ( ) 만 쓸 수 있음"
     return str(eval(expression))
 
-load_dotenv(Path(__file__).with_name(".env"))
-
-try:
-    DB = psycopg.connect(
-        host=os.getenv("DB_HOST"),
-        port=os.getenv("DB_PORT"),
-        dbname=os.getenv("DB_NAME"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASSWORD"),
-        autocommit=True,
-    )
-except psycopg.OperationalError:
-    print("기억 DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
-    raise SystemExit
-
-migrate(DB)
-
-def search_memory(query, k=3):
-    q = str(get_embedding(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
-    try:
-        return DB.execute(
-            """
-            SELECT id, content, 1 - (embedding <=> %s::vector) AS score
-            FROM memories
-            WHERE deleted_at IS NULL
-            ORDER BY embedding <=> %s::vector
-            LIMIT %s
-            """,
-            (q, q, k),
-        ).fetchall()
-    except psycopg.OperationalError:
-        print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
-        return []
-
-
-def remember(fact):
-    try:
-        cur = DB.execute(
-            "INSERT INTO memories (content, embedding) VALUES (%s, %s::vector) "
-            "ON CONFLICT (content) WHERE deleted_at IS NULL DO NOTHING",
-            # 보이는 기억 중에 같은 content가 있으면 넘어가라
-            (fact, str(get_embedding(fact))),
-        )
-    except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
-    if cur.rowcount == 0:
-        return "이미 있음: 같은 기억이 이미 저장되어 있음"
-    return "저장했음"
-
-def forget(fact):
-    results = search_memory(fact, k=1)  # 가장 비슷한 기억 1개만
-    if not results:
-        return "지울 기억이 없음"
-    memory_id, target, score = results[0]
-    print(f"  [삭제 점수] {score:.3f}")  # 확인용
-    if score < 0.8:
-        return "지울 기억이 없음: 비슷한 기억이 없음"
-
-    try:
-        cur = DB.execute(
-            "UPDATE memories SET deleted_at = now() "
-            "WHERE id = %s AND deleted_at IS NULL",
-            (memory_id,),
-        )
-    except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 지우지 못했음"
-    if cur.rowcount == 0:
-        return "지울 기억이 없음: 이미 지워진 기억임"
-    return "삭제했음: " + target
-
-
-def restore(fact):
-    q = str(get_embedding(fact))
-    try:
-        row = DB.execute(
-            """
-            UPDATE memories SET deleted_at = NULL
-            WHERE id = (
-                SELECT id FROM memories
-                WHERE deleted_at IS NOT NULL
-                  AND 1 - (embedding <=> %s::vector) >= 0.8
-                ORDER BY embedding <=> %s::vector
-                LIMIT 1
-            )
-            RETURNING content, 1 - (embedding <=> %s::vector)
-            """,
-            (q, q, q),
-        ).fetchone()
-    # 숨김 문장과 같은 문장이 이미 존재하는 경우 발생하는 예외
-    except psycopg.errors.UniqueViolation:
-        return "복구하지 않음: 같은 기억이 이미 보이는 상태로 있음"
-    except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음"
-    if row is None:
-        return "복구할 기억이 없음: 지운 기억 중에 비슷한 것이 없음"
-    print(f"  [복구 점수] {row[1]:.3f}")  # 확인용
-    return "복구했음: " + row[0]
-
-DOC_FILES = [("README.md", "### "), ("docs/ROADMAP.md", "## ")]  # (파일, 자를 제목)
-
-
-def load_docs():
-    chunks = []
-    for name, heading in DOC_FILES:
-        text = (Path(__file__).parent / name).read_text(encoding="utf-8")
-        for part in chunk_by_heading(text, heading):
-            if len(part) >= 50:                      # 제목만 있는 짧은 조각은 버림
-                chunks.append(f"[{name}] {part}")    # 출처를 앞에 붙임
-    return chunks
-
-
-DOC_INDEX = build_index(load_docs())  # 시작할 때 한 번만 임베딩
-
-BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
-
-
-def search_files(keyword):
-    results = []
-    # recursive glob : 특정 폴더와 그 하위 폴더까지 탐색하면서 조건에 맞는 파일이나 폴더를 찾는 기능
-    for path in BASE.rglob("*"): 
-        if path.suffix not in (".md", ".py"):
-            continue                          # .md, .py만 검색
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for i, line in enumerate(lines):
-            if keyword in line: # 이 줄에 keyword가 있으면
-                results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}") # "파일:줄번호: 내용" 형태로
-    if not results:
-        return "찾지 못했음"
-    return "\n".join(results[:10]) # 너무 많으면 10개까지만
-
-
-FUNCTIONS = {"get_time": get_time, "calculate": calculate, "remember": remember,
-             "search_files": search_files, "forget": forget, "restore": restore}
+FUNCTIONS = {"get_time": get_time, "calculate": calculate,
+             "remember": memory.remember, "forget": memory.forget,
+            "restore": memory.restore, "search_files": docs_search.search_files}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -259,10 +130,10 @@ TOOLS = [
 ]
 
 def ask_model(messages, query):
-    results = search_memory(query)
+    results = memory.search_memory(query)
     facts = "\n".join("- " + content for memory_id, content, score in results)
     # print("  [기억 검색]", [content for memory_id, content, score in results])
-    doc_results = top_k_search(query, DOC_INDEX, k=3, threshold=None)
+    doc_results = docs_search.search_docs(query)
     docs = "\n\n".join(doc for score, doc in doc_results)
     # print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
     system = {
@@ -279,6 +150,7 @@ def ask_model(messages, query):
         "tools": TOOLS,  # 도구 설명서도 같이 보냄
         "stream": False, # 실시간 토큰 출력 여부
         "options": {"num_ctx": 8192},
+        "think": True,
     }).encode()
     # encode()는 JSON 문자열을 HTTP 요청에 사용할 바이트 데이터로 변환
 
@@ -291,6 +163,11 @@ def ask_model(messages, query):
     # 이 함수의 최종 반환값은 문자열이 아니라 AI의 메시지 정보를 담은 딕셔너리
     with urllib.request.urlopen(req) as res:
         return json.load(res)["message"]
+
+DB = connect()
+migrate(DB)
+memory.init(DB)
+docs_search.init()
 
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
