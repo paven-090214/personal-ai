@@ -4,3 +4,4 @@ docs/*.md
 history.json
 memory.json
 __pycache__/
+.env
