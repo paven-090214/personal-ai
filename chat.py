@@ -1,3 +1,8 @@
+from migrate import migrate
+import os
+import psycopg
+from dotenv import load_dotenv
+
 import json
 import urllib.request
 
@@ -5,6 +10,7 @@ from Chunking_test import chunk_by_heading
 from embedding_test import get_embedding, build_index, top_k_search
 from datetime import datetime
 from pathlib import Path
+
 
 SYSTEM = {
     "role": "system",
@@ -17,7 +23,11 @@ SYSTEM = {
 - 선생님의 공부 자료, 로드맵, 코드에 대해 물으면 search_files 도구로 찾아보고 대답한다.
 - 도구 결과에 없는 내용을 확인했다고 말하지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
 - 선생님이 기억을 지워 달라고 하면 반드시 forget 도구를 쓴다. 도구 결과에 '삭제했음'이 없으면 지웠다고 말하지 않는다.
-21  - forget에서 선생님이 마음을 바꿔 지우지 않기로 한 것이니, 그대로 남겨 뒀다고만 말한다.
+- forget을 쓴 뒤에는 도구 결과에 나온 기억을 그대로 알려 준다. 맞는지 되묻지 않는다.
+- 선생님이 방금 지운 기억이 아니라고 하면, 방금 지운 기억의 내용으로 restore 도구를 써서 되살리고, 선생님이 말한 내용으로 다시 forget 도구를 쓴다.
+- 도구 결과에 '복구했음'이 없으면 되살렸다고 말하지 않는다.
+- 선생님이 지운 기억을 다시 기억해 달라고 하면 restore 도구를 쓴다.
+- 같은 도구를 같은 내용으로 두 번 부르지 않는다. 도구 결과를 받으면 그 결과로 대답한다.
 """,
 }
 
@@ -31,47 +41,103 @@ def calculate(expression):
         return "오류: 숫자와 + - * / ( ) 만 쓸 수 있음"
     return str(eval(expression))
 
-MEMORY = Path(__file__).with_name("memory.json")
+load_dotenv(Path(__file__).with_name(".env"))
+
+try:
+    DB = psycopg.connect(
+        host=os.getenv("DB_HOST"),
+        port=os.getenv("DB_PORT"),
+        dbname=os.getenv("DB_NAME"),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        autocommit=True,
+    )
+except psycopg.OperationalError:
+    print("기억 DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
+    raise SystemExit
+
+migrate(DB)
+
+def search_memory(query, k=3):
+    q = str(get_embedding(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
+    try:
+        return DB.execute(
+            """
+            SELECT id, content, 1 - (embedding <=> %s::vector) AS score
+            FROM memories
+            WHERE deleted_at IS NULL
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+            """,
+            (q, q, k),
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return []
 
 
-def load_memory():
-    if MEMORY.exists():
-        return json.loads(MEMORY.read_text(encoding="utf-8"))
-    return []
-
-MEMORY_INDEX = build_index(load_memory())  # 시작할 때 한 번만 임베딩
 def remember(fact):
-    facts = load_memory()
-    facts.append(fact)
-    MEMORY.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
-    MEMORY_INDEX.append((fact, get_embedding(fact)))  # 새 기억도 바로 검색되게
+    try:
+        cur = DB.execute(
+            "INSERT INTO memories (content, embedding) VALUES (%s, %s::vector) "
+            "ON CONFLICT (content) WHERE deleted_at IS NULL DO NOTHING",
+            # 보이는 기억 중에 같은 content가 있으면 넘어가라
+            (fact, str(get_embedding(fact))),
+        )
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
+    if cur.rowcount == 0:
+        return "이미 있음: 같은 기억이 이미 저장되어 있음"
     return "저장했음"
 
 def forget(fact):
-    results = top_k_search(fact, MEMORY_INDEX, k=3, threshold=None)
+    results = search_memory(fact, k=1)  # 가장 비슷한 기억 1개만
     if not results:
         return "지울 기억이 없음"
+    memory_id, target, score = results[0]
+    print(f"  [삭제 점수] {score:.3f}")  # 확인용
+    if score < 0.8:
+        return "지울 기억이 없음: 비슷한 기억이 없음"
 
-    print("  [승인 필요] 지울 기억의 번호를 고르세요.")
-    for i, (score, memory) in enumerate(results):
-        print(f"    {i + 1}. {memory}")
-    answer = input("  번호 (취소는 n): ")
-    
-    # isdigit() : 문자열이 숫자로만 이루어졌다면 TRUE 반환
-    if not answer.isdigit() or not 1 <= int(answer) <= len(results):
-        return "취소됨: 선생님이 지우지 않기로 선택해서 기억을 그대로 남겨 두었음."
-    target = results[int(answer) - 1][1]
-
-    facts = load_memory()
-    facts.remove(target) # 파이썬 배열에서 삭제
-    MEMORY.write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8") # 파일에서 삭제
-
-    for i, (memory, vector) in enumerate(MEMORY_INDEX):
-        if memory == target:
-            del MEMORY_INDEX[i]  # 검색 목록에서도 빼기
-            break
+    try:
+        cur = DB.execute(
+            "UPDATE memories SET deleted_at = now() "
+            "WHERE id = %s AND deleted_at IS NULL",
+            (memory_id,),
+        )
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 지우지 못했음"
+    if cur.rowcount == 0:
+        return "지울 기억이 없음: 이미 지워진 기억임"
     return "삭제했음: " + target
 
+
+def restore(fact):
+    q = str(get_embedding(fact))
+    try:
+        row = DB.execute(
+            """
+            UPDATE memories SET deleted_at = NULL
+            WHERE id = (
+                SELECT id FROM memories
+                WHERE deleted_at IS NOT NULL
+                  AND 1 - (embedding <=> %s::vector) >= 0.8
+                ORDER BY embedding <=> %s::vector
+                LIMIT 1
+            )
+            RETURNING content, 1 - (embedding <=> %s::vector)
+            """,
+            (q, q, q),
+        ).fetchone()
+    # 숨김 문장과 같은 문장이 이미 존재하는 경우 발생하는 예외
+    except psycopg.errors.UniqueViolation:
+        return "복구하지 않음: 같은 기억이 이미 보이는 상태로 있음"
+    except psycopg.OperationalError:
+        return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음"
+    if row is None:
+        return "복구할 기억이 없음: 지운 기억 중에 비슷한 것이 없음"
+    print(f"  [복구 점수] {row[1]:.3f}")  # 확인용
+    return "복구했음: " + row[0]
 
 DOC_FILES = [("README.md", "### "), ("docs/ROADMAP.md", "## ")]  # (파일, 자를 제목)
 
@@ -107,7 +173,7 @@ def search_files(keyword):
 
 
 FUNCTIONS = {"get_time": get_time, "calculate": calculate, "remember": remember,
-             "search_files": search_files, "forget": forget}
+             "search_files": search_files, "forget": forget, "restore": restore}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -166,7 +232,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "forget",
-            "description": "선생님에 대해 저장한 기억 하나를 지운다. 실행 전에 선생님의 승인을 받는다.",
+            "description": "선생님에 대해 저장한 기억 중 가장 비슷한 하나를 지운다. 지운 기억은 restore로 되살릴 수 있다.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -176,15 +242,29 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "restore",
+            "description": "지운 기억 중에서 하나를 되살린다. 선생님이 지운 기억을 다시 기억해 달라고 하거나, 잘못 지웠다고 하면 쓴다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fact": {"type": "string", "description": "되살릴 기억의 내용. 예: 선생님의 윈도우 CPU"},
+                },
+                "required": ["fact"],
+            },
+        },
+    },
 ]
 
 def ask_model(messages, query):
-    results = top_k_search(query, MEMORY_INDEX, k=3, threshold=None)
-    facts = "\n".join("- " + fact for score, fact in results)
-    print("  [기억 검색]", [fact for score, fact in results])
+    results = search_memory(query)
+    facts = "\n".join("- " + content for memory_id, content, score in results)
+    # print("  [기억 검색]", [content for memory_id, content, score in results])
     doc_results = top_k_search(query, DOC_INDEX, k=3, threshold=None)
     docs = "\n\n".join(doc for score, doc in doc_results)
-    print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
+    # print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
     system = {
         "role": "system",
         "content": SYSTEM["content"] + "\n# 선생님에 대한 기억\n" + facts + "\n# 선생님의 프로젝트 자료\n" + docs,
@@ -230,6 +310,9 @@ while True:
     while True:
         reply = ask_model(messages, text)
         reply.pop("thinking", None)
+        if not reply.get("content") and not reply.get("tool_calls"):
+            print("[빈 대답] 다시 물어봐 주세요.")
+            break
         messages.append(reply)
 
         if not reply.get("tool_calls"):  # 도구 부탁이 없으면 대답 완료
