@@ -1,13 +1,30 @@
+import os
+from dotenv import load_dotenv
+
 import json
 from pathlib import Path
+
+load_dotenv(Path(__file__).parent / ".env")
 
 # psycopg : 예시로 JSP의 mySQL Driver
 import psycopg
 
+try:
+    DB = psycopg.connect(host="127.0.0.1", port=15433, dbname="personal_ai", user="ai", autocommit=True)
+except psycopg.OperationalError:
+    print("기억 DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
+    raise SystemExit # 실행을 하지 않고, 프로그램을 끝냄
+
 from embedding_test import get_embedding
 
 # 홈서버 DB에 로그인해서 연결을 열고, 아래 작업이 끝나면 알아서 닫아라
-with psycopg.connect(host="127.0.0.1", port=15433, dbname="personal_ai", user="ai") as conn:
+with psycopg.connect(
+    host=os.getenv("DB_HOST"),
+    port=os.getenv("DB_PORT"),
+    dbname=os.getenv("DB_NAME"),
+    user=os.getenv("DB_USER"),
+    password=os.getenv("DB_PASSWORD"),
+) as conn:
 
     # 1. 넣기
     facts = json.loads(Path(__file__).with_name("memory.json").read_text(encoding="utf-8"))
