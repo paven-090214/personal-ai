@@ -88,6 +88,21 @@ def ask(text, shape):
         return json.loads(json.load(res)["message"]["content"])
 
 
+# 짧은 조각(제목뿐인 부분)은 다음 조각 앞에 붙임
+def merge_short(parts, min_len=60):
+    merged = []
+    carry = ""  # 아직 붙이지 못하고 들고 있는 짧은 조각
+    for part in parts:
+        part = carry + part
+        if len(part) < min_len:  # 아직 짧으면 들고 다음으로
+            carry = part + "\n\n"
+        else:
+            merged.append(part)
+            carry = ""
+    if carry:  # 마지막 조각이 짧으면 그대로 넣음
+        merged.append(carry.strip())
+    return merged
+
 # 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌
 def decide(now, place, history, sensei):
     weekday = "월화수목금토일"[now.weekday()]
@@ -109,7 +124,7 @@ def decide(now, place, history, sensei):
 # 문서를 한 부분만 실제로 읽고, 케이의 생각을 돌려줌. bookmarks는 책갈피
 def read_book(book, bookmarks):
     file, heading = BOOKS[book]
-    parts = chunk_by_heading((BASE / file).read_text(encoding="utf-8"), heading)
+    parts = merge_short(chunk_by_heading((BASE / file).read_text(encoding="utf-8"), heading))
     page = bookmarks.get(book, 0) % len(parts)  # 끝까지 읽었으면 처음부터
     review = ask(
         f"너는 방금 '{book}'의 {page + 1}/{len(parts)} 부분을 읽었다.\n"
@@ -122,8 +137,10 @@ def read_book(book, bookmarks):
     return f"{page + 1}/{len(parts)}", review["thought"]
 
 # 기억 몇 개를 실제로 꺼내 보고, 꺼낸 기억과 케이의 생각을 돌려줌
-def look_back():
-    memories = memory.random_memories()
+def look_back(last):
+    # 방금 떠올린 기억은 빼고 뽑고, 남은 게 없으면 빼지 않고 다시 뽑음
+    memories = memory.random_memories(exclude=last) or memory.random_memories()
+    last[:] = [content for content, created_at in memories]  # 이번에 떠올린 기억으로 바꿔 둠
     if not memories:  # 기억이 없거나 연결이 끊김
         return "", ""
     facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in memories)
@@ -159,6 +176,7 @@ def main():
     place = "책상"
     history = []
     bookmarks = {}  # 문서마다 어디까지 읽었는지
+    last_memories = []  # 직전에 떠올린 기억
     was_away = presence.is_away()
     while True:
         returned = was_away and not presence.is_away()
@@ -171,7 +189,7 @@ def main():
                 decision["place"] = "책장"
             label, thought = "", ""
             if book == MEMORIES:
-                facts, thought = look_back()
+                facts, thought = look_back(last_memories)
                 label = f"[기억] {facts}"
             elif book != "없음":
                 page, thought = read_book(book, bookmarks)

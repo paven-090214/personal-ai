@@ -55,15 +55,16 @@ def format_fact(content, created_at):
         return f"- (날짜 모름) {content}"
     return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
 
-# 케이가 혼자 떠올릴 기억: 무작위로 k개
-def random_memories(k=3):
+# 케이가 혼자 떠올릴 기억: 무작위로 k개. exclude에 있는 기억은 뺌
+def random_memories(k=3, exclude=()):
     try:
         return DB.execute(
             "SELECT content, created_at FROM memories "
             "WHERE deleted_at IS NULL "
+            "AND content <> ALL(%s::text[]) "  # exclude에 있는 기억은 뺌
             "ORDER BY random() "
             "LIMIT %s",
-            (k,),
+            (list(exclude), k),
         ).fetchall()
     except psycopg.OperationalError:
         return []
