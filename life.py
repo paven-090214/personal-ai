@@ -2,7 +2,9 @@ import json
 import time
 import presence
 import urllib.request
+import memory
 
+from database import connect
 from datetime import datetime, timedelta
 from pathlib import Path
 from chunking import chunk_by_heading
@@ -20,6 +22,8 @@ BOOKS = {
     "달빛 우체국 기획서": ("docs/game_plan.md", "## "),
 }
 
+MEMORIES = "선생님과의 기억"  # book에서 이걸 고르면 문서 대신 기억을 돌아봄
+
 RULES = """
 
 # 지금 상황
@@ -33,10 +37,10 @@ RULES = """
 
 # 답하는 법 (모두 한국어로 쓴다)
 - action: 할 일. "창밖 보기"처럼 짧게 쓴다.
-- book: 문서를 읽기로 했으면 그 문서의 제목, 읽지 않으면 "없음".
+- book: 문서를 읽기로 했으면 그 문서의 제목, 기억을 돌아보기로 했으면 "선생님과의 기억", 둘 다 아니면 "없음". 문서는 책장에서 읽는다.
 - place: 그 일을 할 장소. 다른 곳으로 가서 할 일이면 도착할 곳을 쓴다.
 - minutes: 그 일을 할 시간(분). 잠은 몇 시간, 가벼운 일은 몇십 분처럼 실제로 걸릴 만큼 쓴다.
-- monologue: 그 일을 시작하며 소리 내어 하는 말. 선생님이 있으면 선생님에게 하는 짧은 한마디, 없으면 혼잣말이다. 케이의 말투로 한두 문장을 쓴다. 어느 쪽이든 존댓말을 쓰고, 자신은 "나"가 아니라 "저", "제"라고 한다.
+- monologue: 소리 내어 하는 말. 선생님이 자리에 있으면 보통은 조용히 지내므로 빈 문자열("")로 두고, 방금 돌아왔거나 꼭 할 말이 있을 때만 선생님에게 한마디 한다. 선생님이 없으면 혼잣말을 한다. 케이의 말투로 한두 문장을 쓴다. 존댓말을 쓰고, 자신은 "나"가 아니라 "저", "제"라고 한다. 최근에 한 말과 비슷한 말은 되풀이하지 않는다.
 """
 
 # 지금 상황을 보여 주고, 케이가 정한 일을 딕셔너리로 돌려줌
@@ -72,7 +76,7 @@ def ask(text, shape):
         ],
         "format": shape,  # 이 모양으로만 답하게 함
         "stream": False,
-        "options": {"num_ctx": 8192},
+        "options": {"num_ctx": 8192, "num_predict": 300},  # 답은 최대 300토큰
         "think": False,
     }).encode()
     req = urllib.request.Request(
@@ -93,6 +97,7 @@ def decide(now, place, history, sensei):
         f"지금 있는 곳: {place}\n"
         f"갈 수 있는 곳: {', '.join(PLACES)}\n"
         f"읽을 수 있는 문서: {', '.join(BOOKS)}\n"
+        f"돌아볼 수 있는 선생님과의 기억: {'없음' if memory.DB is None else '있음'}\n"
         f"선생님: {sensei}\n"
         f"최근에 한 일:\n{recent}\n"
         "이제 무엇을 할지 정해.",
@@ -106,15 +111,30 @@ def read_book(book, bookmarks):
     file, heading = BOOKS[book]
     parts = chunk_by_heading((BASE / file).read_text(encoding="utf-8"), heading)
     page = bookmarks.get(book, 0) % len(parts)  # 끝까지 읽었으면 처음부터
-    bookmarks[book] = page + 1
     review = ask(
         f"너는 방금 '{book}'의 {page + 1}/{len(parts)} 부분을 읽었다.\n"
         f"--- 읽은 내용 ---\n{parts[page]}\n--- 끝 ---\n"
-        "thought에 읽고 든 생각을 케이의 말투로 한두 문장 써. "
-        "읽은 내용에 나온 것을 구체적으로 하나 짚고, 내용에 없는 것은 지어내지 마.",
+        "읽은 내용에서 하나만 골라, 읽고 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
+        "내용에 없는 것은 지어내지 마.",
         REVIEW,
     )
+    bookmarks[book] = page + 1  # 다 읽은 뒤에 넘김
     return f"{page + 1}/{len(parts)}", review["thought"]
+
+# 기억 몇 개를 실제로 꺼내 보고, 꺼낸 기억과 케이의 생각을 돌려줌
+def look_back():
+    memories = memory.random_memories()
+    if not memories:  # 기억이 없거나 연결이 끊김
+        return "", ""
+    facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in memories)
+    review = ask(
+        "너는 방금 선생님에 대한 기억을 떠올렸다.\n"
+        f"--- 떠올린 기억 ---\n{facts}\n--- 끝 ---\n"
+        "모두 선생님의 이야기다. 이 중 하나만 골라, 선생님을 떠올리며 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
+        "기억에 없는 것은 지어내지 말고, 기억에 나오지 않은 사람은 꺼내지 마.",
+        REVIEW,
+    )
+    return " / ".join(content for content, created_at in memories), review["thought"]
 
 # 케이의 시계: 실제로 흐른 시간에 SPEED를 곱함
 def clock():
@@ -132,6 +152,10 @@ def wait_until(end, was_away):
 
 
 def main():
+    db = connect()
+    if db is not None:  # 연결이 없으면 기억 없이 지냄
+        memory.init(db)
+        DECISION["properties"]["book"]["enum"].append(MEMORIES)
     place = "책상"
     history = []
     bookmarks = {}  # 문서마다 어디까지 읽었는지
@@ -143,21 +167,34 @@ def main():
         try:
             decision = decide(clock(), place, history, sensei)
             book = decision["book"]
-            if book != "없음":
+            if book in BOOKS:  # 문서는 책장에서만 읽음
+                decision["place"] = "책장"
+            label, thought = "", ""
+            if book == MEMORIES:
+                facts, thought = look_back()
+                label = f"[기억] {facts}"
+            elif book != "없음":
                 page, thought = read_book(book, bookmarks)
+                label = f"[읽음] {book} {page}"
         except (OSError, ValueError) as e:  # 연결 끊김, 시간 초과, 잘못된 답
             print(f"  [결정 실패] {e}")
+            if hasattr(e, "read"):  # Ollama가 보낸 자세한 이유
+                print(f"    {e.read().decode()}")
             time.sleep(5)
             continue
 
         start = clock()  # 생각하는 데 걸린 시간은 빼고, 지금부터 시작
         end = start + timedelta(minutes=decision["minutes"])
         print(f"[{start:%H:%M}~{end:%H:%M}] {place} → {decision['place']}: {decision['action']}  (선생님: {sensei})")
-        print(f'    "{decision["monologue"]}"')
         note = ""
-        if book != "없음":
-            print(f"    [읽음] {book} {page}: {thought}")
-            note = f" / '{book}' {page} 읽고 든 생각: {thought}"
+        said = decision["monologue"].strip()
+        if said:  # 빈 말이면 조용히 있는 것
+            print(f'    "{said}"')
+            note = f' / 한 말: "{said}"'
+        if thought:
+            print(f"    {label}")
+            print(f"    [생각] {thought}")
+            note += f" / {label} / 든 생각: {thought}"
 
         place = decision["place"]
         was_away = wait_until(end, was_away)

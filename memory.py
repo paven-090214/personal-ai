@@ -50,6 +50,23 @@ def recall(query, k=10):
               if memory_id not in pinned_ids]  # 프로필과 겹치면 뺌
     return facts + others[:k]
 
+def format_fact(content, created_at):
+    if created_at is None:
+        return f"- (날짜 모름) {content}"
+    return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
+
+# 케이가 혼자 떠올릴 기억: 무작위로 k개
+def random_memories(k=3):
+    try:
+        return DB.execute(
+            "SELECT content, created_at FROM memories "
+            "WHERE deleted_at IS NULL "
+            "ORDER BY random() "
+            "LIMIT %s",
+            (k,),
+        ).fetchall()
+    except psycopg.OperationalError:
+        return []
 
 def remember(fact):
     try:

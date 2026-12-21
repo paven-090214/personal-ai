@@ -71,6 +71,8 @@ def baseline(db, version):
 
 if __name__ == "__main__":
     db = connect()
+    if db is None:
+        raise SystemExit
 
     if len(sys.argv) == 3 and sys.argv[1] == "--baseline":
         baseline(db, int(sys.argv[2]))

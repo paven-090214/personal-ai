@@ -18,4 +18,4 @@ def connect():
         )
     except psycopg.OperationalError:
         print("기억 DB에 연결할 수 없어요. SSH 터널이 열려 있는지 확인하세요.")
-        raise SystemExit
+        return None  # 연결 없음: 끌지 말지는 부른 쪽이 정함

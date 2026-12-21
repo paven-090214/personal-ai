@@ -129,14 +129,10 @@ TOOLS = [
     },
 ]
 
-def format_fact(content, created_at):
-    if created_at is None:
-        return f"- (날짜 모름) {content}"
-    return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
 
 def ask_model(messages, query):
     results = memory.recall(query)
-    facts = "\n".join(format_fact(content, created_at) for content, created_at in results)
+    facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
     # print("  [기억 검색]", [content for content, created_at in results])
     doc_results = docs_search.search_docs(query)
     docs = "\n\n".join(doc for score, doc in doc_results) or "(관련 자료 없음)"
@@ -180,6 +176,8 @@ HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
 
 def init():
     db = connect()
+    if db is None:
+        raise SystemExit
     migrate(db)
     memory.init(db)
     docs_search.init()
