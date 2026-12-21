@@ -27,6 +27,29 @@ def search_memory(query, k=3, embed=embed_query):
         print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
         return []
 
+# 항상 보여 줄 기억 (프로필)
+def get_profile():
+    try:
+        return DB.execute(
+            "SELECT id, content, created_at FROM memories "
+            "WHERE pinned AND deleted_at IS NULL "
+            "ORDER BY id"
+        ).fetchall()
+    except psycopg.OperationalError:
+        return []
+
+
+# 대화에 넣을 기억: 프로필 + 질문과 비슷한 기억 k개
+def recall(query, k=10):
+    profile = get_profile()
+    pinned_ids = {memory_id for memory_id, content, created_at in profile}
+    found = search_memory(query, k=k + len(profile))
+
+    facts = [(content, created_at) for memory_id, content, created_at in profile]
+    others = [(content, created_at) for memory_id, content, score, created_at in found
+              if memory_id not in pinned_ids]  # 프로필과 겹치면 뺌
+    return facts + others[:k]
+
 
 def remember(fact):
     try:
