@@ -15,7 +15,7 @@ def search_memory(query, k=3):
     try:
         return DB.execute(
             """
-            SELECT id, content, 1 - (embedding <=> %s::vector) AS score
+            SELECT id, content, 1 - (embedding <=> %s::vector) AS score, created_at
             FROM memories
             WHERE deleted_at IS NULL
             ORDER BY embedding <=> %s::vector
@@ -30,23 +30,24 @@ def search_memory(query, k=3):
 
 def remember(fact):
     try:
-        cur = DB.execute(
+        row = DB.execute(
             "INSERT INTO memories (content, embedding) VALUES (%s, %s::vector) "
-            "ON CONFLICT (content) WHERE deleted_at IS NULL DO NOTHING",
-            # 보이는 기억 중에 같은 content가 있으면 넘어가라
+            "ON CONFLICT (content) WHERE deleted_at IS NULL "
+            "DO UPDATE SET created_at = now() "
+            "RETURNING (xmax = 0) AS inserted",
             (fact, str(get_embedding(fact))),
-        )
+        ).fetchone()
     except psycopg.OperationalError:
         return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
-    if cur.rowcount == 0:
-        return "이미 있음: 같은 기억이 이미 저장되어 있음"
-    return "저장했음"
+    if row[0]:
+        return "저장했음"
+    return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
 
 def forget(fact):
     results = search_memory(fact, k=1)  # 가장 비슷한 기억 1개만
     if not results:
         return "지울 기억이 없음"
-    memory_id, target, score = results[0]
+    memory_id, target, score, _ = results[0] # _ : "이 값은 받긴 하지만 쓰지 않는다"는 파이썬의 관례
     print(f"  [삭제 점수] {score:.3f}")  # 확인용
     if score < 0.8:
         return "지울 기억이 없음: 비슷한 기억이 없음"

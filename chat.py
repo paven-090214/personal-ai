@@ -129,17 +129,27 @@ TOOLS = [
     },
 ]
 
+def format_fact(content, created_at):
+    if created_at is None:
+        return f"- (날짜 모름) {content}"
+    return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
+
 def ask_model(messages, query):
-    results = memory.search_memory(query)
-    facts = "\n".join("- " + content for memory_id, content, score in results)
-    # print("  [기억 검색]", [content for memory_id, content, score in results])
+    results = memory.search_memory(query, k=6)
+    facts = "\n".join(format_fact(content, created_at) for memory_id, content, score, created_at in results)
+    # print("  [기억 검색]", [content for memory_id, content, score, created_at in results])
     doc_results = docs_search.search_docs(query)
     docs = "\n\n".join(doc for score, doc in doc_results)
     # print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
+    
     system = {
         "role": "system",
-        "content": SYSTEM["content"] + "\n# 선생님에 대한 기억\n" + facts + "\n# 선생님의 프로젝트 자료\n" + docs,
+        "content": SYSTEM["content"]
+            + "\n# 지금 시각\n" + get_time()
+            + "\n# 선생님에 대한 기억\n" + facts
+            + "\n# 선생님의 프로젝트 자료\n" + docs,
     }
+    
 
     recent = messages[-20:]  # 최근 메시지 20개만
     while recent and recent[0]["role"] != "user":
@@ -164,36 +174,42 @@ def ask_model(messages, query):
     with urllib.request.urlopen(req) as res:
         return json.load(res)["message"]
 
-DB = connect()
-migrate(DB)
-memory.init(DB)
-docs_search.init()
-
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
 
-if HISTORY.exists():
-    messages = json.loads(HISTORY.read_text(encoding="utf-8"))
-else:
-    messages = []
 
-while True:
-    text = input("나: ")
-    if text == "q":
-        break
+def init():
+    db = connect()
+    migrate(db)
+    memory.init(db)
+    docs_search.init()
 
+def load_history():
+    if HISTORY.exists():
+        return json.loads(HISTORY.read_text(encoding="utf-8"))
+    return []
+
+
+def save_history(messages):
+    HISTORY.write_text(
+        json.dumps(messages, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+# 말 한마디를 받아 케이의 대답을 돌려줌 (빈 대답이면 None)
+def chat(messages, text):
     messages.append({"role": "user", "content": text})
 
     while True:
         reply = ask_model(messages, text)
         reply.pop("thinking", None)
         if not reply.get("content") and not reply.get("tool_calls"):
-            print("[빈 대답] 다시 물어봐 주세요.")
-            break
+            return None
         messages.append(reply)
 
         if not reply.get("tool_calls"):  # 도구 부탁이 없으면 대답 완료
-            break
+            return reply["content"]
 
         for call in reply["tool_calls"]:  # 부탁받은 도구 실행
             name = call["function"]["name"]
@@ -205,8 +221,21 @@ while True:
             print(f"  [도구] {name}({args}) -> {result}")
             messages.append({"role": "tool", "tool_name": name, "content": result})
 
-    print("케이:", reply["content"])
-    HISTORY.write_text(
-    json.dumps(messages, ensure_ascii=False, indent=2),
-    encoding="utf-8",
-)
+
+def main():
+    init()
+    messages = load_history()
+    while True:
+        text = input("나: ")
+        if text == "q":
+            break
+        answer = chat(messages, text)
+        save_history(messages)
+        if answer is None:
+            print("[빈 대답] 다시 물어봐 주세요.")
+        else:
+            print("케이:", answer)
+
+
+if __name__ == "__main__":
+    main()
