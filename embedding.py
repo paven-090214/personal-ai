@@ -21,6 +21,20 @@ def get_embedding(text):
 
     return data["embeddings"][0]
 
+# embeddinggemma가 권장하는 머리말
+QUERY_PREFIX = "task: search result | query: "
+DOCUMENT_PREFIX = "title: none | text: "
+
+
+# 찾을 때 쓰는 벡터 (질문)
+def embed_query(text):
+    return get_embedding(QUERY_PREFIX + text)
+
+
+# 저장할 때 쓰는 벡터 (기억, 문서)
+def embed_document(text):
+    return get_embedding(DOCUMENT_PREFIX + text)
+
 # 벡터 크기 구하기
 def norm(v):
     return math.sqrt(sum(x ** 2 for x in v))
@@ -45,13 +59,13 @@ def cosine_similarity(a, b):
 def build_index(documents):
     index = []
     for doc in documents:
-        vector = get_embedding(doc)  # (문서, 벡터)를 index에 추가
+        vector = embed_document(doc)  # (문서, 벡터)를 index에 추가
         index.append((doc, vector))
     return index
 
 # 유사도가 가장 비슷한 k개 찾기
 def top_k_search(query, index, k=3, threshold=0.5):
-    query_vector = get_embedding(query)
+    query_vector = embed_query(query)
 
     results = []
     for doc, doc_vector in index:

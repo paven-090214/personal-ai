@@ -1,6 +1,6 @@
 import psycopg
 
-from embedding import get_embedding
+from embedding import embed_document, embed_query
 
 DB = None  # chat.py가 init()으로 연결을 넣어 줌
 
@@ -10,8 +10,8 @@ def init(db):
     DB = db
 
     
-def search_memory(query, k=3):
-    q = str(get_embedding(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
+def search_memory(query, k=3, embed=embed_query):
+    q = str(embed(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
     try:
         return DB.execute(
             """
@@ -35,7 +35,7 @@ def remember(fact):
             "ON CONFLICT (content) WHERE deleted_at IS NULL "
             "DO UPDATE SET created_at = now() "
             "RETURNING (xmax = 0) AS inserted",
-            (fact, str(get_embedding(fact))),
+            (fact, str(embed_document(fact))),
         ).fetchone()
     except psycopg.OperationalError:
         return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
@@ -44,7 +44,7 @@ def remember(fact):
     return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
 
 def forget(fact):
-    results = search_memory(fact, k=1)  # 가장 비슷한 기억 1개만
+    results = search_memory(fact, k=1, embed=embed_document)
     if not results:
         return "지울 기억이 없음"
     memory_id, target, score, _ = results[0] # _ : "이 값은 받긴 하지만 쓰지 않는다"는 파이썬의 관례
@@ -66,7 +66,7 @@ def forget(fact):
 
 
 def restore(fact):
-    q = str(get_embedding(fact))
+    q = str(embed_document(fact))
     try:
         row = DB.execute(
             """

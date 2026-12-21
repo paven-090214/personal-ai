@@ -23,7 +23,7 @@ def init():
 
 
 def search_docs(query, k=3):
-    return top_k_search(query, DOC_INDEX, k=k, threshold=None)
+    return top_k_search(query, DOC_INDEX, k=k, threshold=0.3)  # 0.3 미만은 관계없는 문서로 봄
 
 def search_files(keyword):
     results = []
