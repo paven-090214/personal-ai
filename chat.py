@@ -39,6 +39,7 @@ SYSTEM = {
 - 맞는 일정이 여러 개면 어느 것인지 되묻는다. 목록에 없으면 날짜를 묻거나 find_schedules로 찾는다.
 - 선생님이 일정이 바뀔 것 같다고만 하면 취소하기 전에 취소할지 먼저 묻는다.
 - 도구 결과에 '저장했음'이 없으면 저장했다고, '취소했음'이 없으면 취소했다고 말하지 않는다.
+- 일정 결과가 '불러오지 못함'이면 일정이 없다고 말하지 않는다. 지금은 일정을 볼 수 없다고 말한다.
 - 일정의 [번호]는 선생님에게 말하지 않는다. 날짜와 할 일로 말한다.
 - '다가오는 일정'에 없는 날의 일정을 물으면 find_schedules로 확인한다.
 - 선생님이 시각을 정확히 말하지 않으면(점심, 저녁, 오후 등) start_time은 비우고 그 말은 note에 적는다.
@@ -89,7 +90,7 @@ def recall_activities(date):
 def upcoming_schedules():
     rows = schedule.upcoming(7)
     if rows is None:
-        return "(일정을 불러오지 못함. 선생님의 일정을 모름)"
+        return "(일정을 불러오지 못함. 일정이 있는지 없는지 모름)"
     if not rows:
         return "(오늘부터 7일 동안 저장된 일정 없음)"
     return "\n".join(schedule.describe(s) for s in rows)
@@ -102,7 +103,7 @@ def find_schedules(date):
     except ValueError:
         return "오류: 날짜는 2026-12-21처럼 써야 함"
     if rows is None:
-        return "일정을 불러오지 못함. 그날 일정을 모름"
+        return "일정을 불러오지 못함. 그날 일정이 있는지 없는지 모름"
     if not rows:
         return f"{date}: 저장된 일정 없음"
     return "\n".join(schedule.describe(s) for s in rows)
