@@ -4,6 +4,7 @@ from pathlib import Path
 import llm
 import timeutil
 import activity
+import schedule
 import docs_search
 import memory
 from database import connect
@@ -30,6 +31,18 @@ SYSTEM = {
 - 도구 결과에 '복구했음'이 없으면 되살렸다고 말하지 않는다.
 - 선생님이 지운 기억을 다시 기억해 달라고 하면 restore 도구를 쓴다.
 - 같은 도구를 같은 내용으로 두 번 부르지 않는다. 도구 결과를 받으면 그 결과로 대답한다.
+
+# 선생님의 일정
+- 날짜가 있고 그날이 지나면 끝나는 일(약속, 예약, 마감, 시험)은 일정이다. 생일, 취향처럼 계속 맞는 사실은 기억(remember)이다.
+- 선생님이 일정을 말하면 반드시 add_schedule로 저장한다. 날짜는 '지금 시각'을 보고 지난 날짜가 되지 않게 연도를 정한다.
+- 선생님이 일정을 취소해 달라고 하면 반드시 cancel_schedule을 쓴다. 번호는 '선생님의 다가오는 일정'이나 find_schedules 결과의 [번호]에서 고른다.
+- 맞는 일정이 여러 개면 어느 것인지 되묻는다. 목록에 없으면 날짜를 묻거나 find_schedules로 찾는다.
+- 선생님이 일정이 바뀔 것 같다고만 하면 취소하기 전에 취소할지 먼저 묻는다.
+- 도구 결과에 '저장했음'이 없으면 저장했다고, '취소했음'이 없으면 취소했다고 말하지 않는다.
+- 일정의 [번호]는 선생님에게 말하지 않는다. 날짜와 할 일로 말한다.
+- '다가오는 일정'에 없는 날의 일정을 물으면 find_schedules로 확인한다.
+- 선생님이 시각을 정확히 말하지 않으면(점심, 저녁, 오후 등) start_time은 비우고 그 말은 note에 적는다.
+- 저장된 일정이 없다고 선생님이 한가한 것은 아니다. 일정 시각이 지났다고 선생님이 그 일을 했다고 단정하지 않는다.
 
 # 내가 한 일
 - '내가 최근에 한 일'은 나 자신의 행동 기록이다. 선생님에 대한 기억과 섞지 않는다.
@@ -72,6 +85,29 @@ def recall_activities(date):
     return text
 
 
+# 선생님의 다가오는 일정(오늘부터 7일)을 프롬프트에 넣을 글로 만듦
+def upcoming_schedules():
+    rows = schedule.upcoming(7)
+    if rows is None:
+        return "(일정을 불러오지 못함. 선생님의 일정을 모름)"
+    if not rows:
+        return "(오늘부터 7일 동안 저장된 일정 없음)"
+    return "\n".join(schedule.describe(s) for s in rows)
+
+
+# 그날 선생님의 일정을 도구 결과 글로 만듦
+def find_schedules(date):
+    try:
+        rows = schedule.on_date(date)
+    except ValueError:
+        return "오류: 날짜는 2026-12-21처럼 써야 함"
+    if rows is None:
+        return "일정을 불러오지 못함. 그날 일정을 모름"
+    if not rows:
+        return f"{date}: 저장된 일정 없음"
+    return "\n".join(schedule.describe(s) for s in rows)
+
+
 def calculate(expression):
     # eval은 아무 코드나 실행할 수 있어서, 숫자와 기호만 허용
     if not set(expression) <= set("0123456789+-*/(). ") or "**" in expression:
@@ -81,7 +117,9 @@ def calculate(expression):
 FUNCTIONS = {"get_time": get_time, "calculate": calculate,
              "remember": memory.remember, "forget": memory.forget,
              "restore": memory.restore, "search_files": docs_search.search_files,
-             "recall_activities": recall_activities}
+             "recall_activities": recall_activities,
+             "add_schedule": schedule.add, "cancel_schedule": schedule.cancel,
+             "find_schedules": find_schedules}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -178,6 +216,51 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_schedule",
+            "description": "선생님의 일정(약속, 마감처럼 그날이 지나면 끝나는 일)을 저장한다. 생일처럼 해마다 같은 사실은 remember를 쓴다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "day": {"type": "string", "description": "날짜. 예: 2027-01-05. 올해인지 내년인지는 '지금 시각'을 보고 정한다."},
+                    "title": {"type": "string", "description": "할 일을 짧게. 예: 치과"},
+                    "start_time": {"type": "string", "description": "시작 시각(24시간). 예: 15:00. 모르면 빈 문자열"},
+                    "note": {"type": "string", "description": "덧붙일 말. 없으면 빈 문자열"},
+                },
+                "required": ["day", "title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cancel_schedule",
+            "description": "선생님의 일정 하나를 번호로 취소한다. 번호는 일정 목록에 [번호]로 나온다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "schedule_id": {"type": "integer", "description": "취소할 일정의 번호. 예: 5"},
+                },
+                "required": ["schedule_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "find_schedules",
+            "description": "그날 선생님의 일정을 찾는다. '선생님의 다가오는 일정'(7일)에 없는 날을 물으면 쓴다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "찾을 날짜. 예: 2027-01-10"},
+                },
+                "required": ["date"],
+            },
+        },
+    },
 ]
 
 
@@ -194,6 +277,7 @@ def ask_model(messages, query):
         "content": SYSTEM["content"]
             + "\n# 지금 시각\n" + get_time()
             + "\n# 내가 최근에 한 일 (기록, 오래된 순)\n" + recent_activities()
+            + "\n# 선생님의 다가오는 일정 (오늘부터 7일, [번호]는 취소할 때 씀)\n" + upcoming_schedules()
             + "\n# 선생님에 대한 기억\n" + facts
             + "\n# 선생님의 프로젝트 자료\n" + docs,
     }
@@ -220,6 +304,7 @@ def init():
     migrate(db)
     memory.init(db)
     activity.init(db)
+    schedule.init(db)
     docs_search.init()
 
 def load_history():
