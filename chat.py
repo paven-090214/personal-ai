@@ -49,6 +49,7 @@ SYSTEM = {
 - '내가 최근에 한 일'은 나 자신의 행동 기록이다. 선생님에 대한 기억과 섞지 않는다.
 - 내가 한 일을 물으면 기록에 있는 것만 말한다. 기록에 없는 일이나 이유는 지어내지 않는다.
 - '내가 최근에 한 일'에 없는 날의 일을 물으면 반드시 recall_activities 도구로 확인한다. 날짜는 '지금 시각'을 보고 2026-12-21처럼 바꿔 쓴다.
+- "오늘 하루 뭐 했어?"처럼 하루 전체를 물으면, 그날이 '내가 최근에 한 일'에 있어도 recall_activities로 그날 기록을 모두 확인한다.
 - 도구 결과가 '기록 없음'이면 그날 한 일의 기록이 없다고 말하고, '불러오지 못함'이면 지금은 기록을 볼 수 없다고 말한다.
 - 기록의 '든 생각'은 그때의 내 생각이다. 선생님에 대한 사실로 말하지 않고, 지금도 맞다고 단정하지 않는다.
 - '끝난 기록 없음'인 일은 지금도 하고 있다고 단정하지 않는다.
@@ -265,6 +266,9 @@ TOOLS = [
 ]
 
 
+NUM_CTX = 8192  # 모델이 한 번에 읽을 수 있는 토큰 수
+
+
 def ask_model(messages, query):
     results = memory.recall(query)
     facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
@@ -287,12 +291,14 @@ def ask_model(messages, query):
     recent = messages[-20:]  # 최근 메시지 20개만
     while recent and recent[0]["role"] != "user":
         recent = recent[1:]  # 내 질문부터 시작하게 맞춤
-    return llm.chat(
+    reply = llm.chat(
         [system] + recent,  # 두 리스트를 합치는 작업
         tools=TOOLS,  # 도구 설명서도 같이 보냄
-        options={"num_ctx": 8192},
+        options={"num_ctx": NUM_CTX},
         think=True,
     )
+    print(f"  [토큰] 읽음 {llm.LAST_USAGE['prompt']}/{NUM_CTX}, 만듦 {llm.LAST_USAGE['answer']}")
+    return reply
 
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
@@ -321,11 +327,15 @@ def save_history(messages):
     )
 
 
-# 말 한마디를 받아 케이의 대답을 돌려줌 (빈 대답이면 None)
+# 한 번 물을 때 모델에게 묻는 최대 횟수 (도구 5번 + 마지막 대답 1번). 끝없이 도는 것 막기
+MAX_ROUNDS = 6
+
+
+# 말 한마디를 받아 케이의 대답을 돌려줌 (빈 대답이거나 도구를 너무 많이 부르면 None)
 def chat(messages, text):
     messages.append({"role": "user", "content": text})
 
-    while True:
+    for _ in range(MAX_ROUNDS):
         reply = ask_model(messages, text)
         reply.pop("thinking", None)
         if not reply.get("content") and not reply.get("tool_calls"):
@@ -344,7 +354,8 @@ def chat(messages, text):
                 result = f"오류: {e}"
             print(f"  [도구] {name}({args}) -> {result}")
             messages.append({"role": "tool", "tool_name": name, "content": result})
-
+    print(f"  [멈춤] 도구를 {MAX_ROUNDS - 1}번 넘게 불러서 멈췄어요.")
+    return None
 
 def main():
     init()
@@ -356,10 +367,9 @@ def main():
         answer = chat(messages, text)
         save_history(messages)
         if answer is None:
-            print("[빈 대답] 다시 물어봐 주세요.")
+            print("[대답 없음] 다시 물어봐 주세요.")
         else:
             print("케이:", answer)
-
 
 if __name__ == "__main__":
     main()

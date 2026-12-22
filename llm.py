@@ -4,6 +4,7 @@ import urllib.request
 OLLAMA = "http://127.0.0.1:11434"  # Ollama 주소. 다른 PC로 옮기면 여기만 바꿈
 CHAT_MODEL = "gemma4:12b"          # 대화, 생활에 쓰는 모델
 EMBED_MODEL = "embeddinggemma"     # 임베딩 모델
+LAST_USAGE = {}  # 마지막 chat 요청의 토큰 수 (확인용): prompt = 읽은 양, answer = 만든 양
 
 # Ollama의 path로 body를 보내고, 받은 답을 딕셔너리로 돌려줌
 def post(path, body, timeout=120):
@@ -22,7 +23,10 @@ def post(path, body, timeout=120):
 # 딕셔너리 안에서: {..., **settings}는 그 딕셔너리를 펼쳐서 붙임
 def chat(messages, **settings):
     body = {"model": CHAT_MODEL, "messages": messages, "stream": False, **settings}
-    return post("/api/chat", body)["message"]
+    res = post("/api/chat", body)
+    LAST_USAGE["prompt"] = res.get("prompt_eval_count")
+    LAST_USAGE["answer"] = res.get("eval_count")
+    return res["message"]
 
 
 # 글을 임베딩 벡터(숫자 목록)로 바꿈
