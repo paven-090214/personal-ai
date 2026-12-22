@@ -12,10 +12,12 @@ idna==3.22
 jsonpatch==1.49
 jsonpointer==3.12
 langchain-core==1.9.6
+langchain-ollama==1.2.0
 langchain-protocol==0.0.22
 langchain-text-splitters==1.2.0
 langsmith==0.18.2
 meteorjson==3.13.0
+ollama==0.6.5
 packaging==26.4
 psycopg==3.3.10
 psycopg-binary==3.3.10
