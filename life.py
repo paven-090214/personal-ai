@@ -15,7 +15,8 @@ from chunking import chunk_by_heading, merge_short
 BASE = Path(__file__).parent
 PERSONA = (BASE / "docs" / "persona.md").read_text(encoding="utf-8")
 PLACES = ["책상", "책장", "창가", "화이트보드", "소파"]
-SPEED = 1  # 1이면 실제 시간, 600이면 1초가 10분
+# 1이면 실제 시간, 600이면 1초가 10분
+SPEED = 1
 START = timeutil.now()  # 한국 시간대를 붙인 시각
 
 # 케이가 읽을 수 있는 문서: 제목 -> (파일, 자를 제목)
