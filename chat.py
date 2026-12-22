@@ -8,10 +8,18 @@ import schedule
 import docs_search
 import memory
 import tools
+
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from database import connect
 from migrate import migrate
-
+from embedding import embed_query
+from typing import NotRequired
+from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt
+from langchain_core.messages import HumanMessage
+from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt, wrap_model_call, after_model, wrap_tool_call
+from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt, wrap_model_call, after_model, wrap_tool_call, ModelCallLimitMiddleware, ToolErrorMiddleware
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+from langchain.agents import create_agent
 
 SYSTEM = {
     "role": "system",
@@ -79,31 +87,121 @@ def upcoming_schedules():
     return "\n".join(schedule.describe(s) for s in rows)
 
 
+# 시스템 프롬프트: 페르소나 + 지금 시각 + 최근 기록 + 일정 + 기억 + 문서
+# 기억·일정은 부를 때마다 DB에서 새로 읽음 (forget, add_schedule 뒤에도 최신)
+def build_system(query_vector, docs):
+    results = memory.recall(query_vector)
+    facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
+    return (
+        SYSTEM["content"]
+        + "\n# 지금 시각\n" + timeutil.to_text(timeutil.now())
+        + "\n# 내가 최근에 한 일 (기록, 오래된 순)\n" + recent_activities()
+        + "\n# 선생님의 다가오는 일정 (오늘부터 7일, [번호]는 취소할 때 씀)\n" + upcoming_schedules()
+        + "\n# 선생님에 대한 기억\n" + facts
+        + "\n# 선생님의 프로젝트 자료\n" + docs
+    )
+
+
+# 에이전트가 들고 다니는 state에 케이용 칸 두 개를 더함
+class KeiState(AgentState):
+    query_vector: NotRequired[list[float]]  # 이번 질문의 벡터
+    docs_text: NotRequired[str]             # 이번 질문으로 찾은 문서 조각
+
+
+# 질문마다 한 번: 질문을 벡터로 바꾸고 문서를 찾아 state에 넣음
+@before_agent(state_schema=KeiState)
+def prepare_question(state, runtime):
+    question = next(m for m in reversed(state["messages"]) if isinstance(m, HumanMessage))
+    query_vector = embed_query(question.content)
+    doc_results = docs_search.search_docs(query_vector)
+    print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
+    return {
+        "query_vector": query_vector,
+        "docs_text": "\n\n".join(doc for score, doc in doc_results) or "(관련 자료 없음)",
+    }
+
+
+# 모델 부를 때마다: 시스템 프롬프트를 새로 만듦
+@dynamic_prompt
+def kei_prompt(request):
+    return build_system(request.state["query_vector"], request.state["docs_text"])
+
+
+HISTORY_LIMIT = 20  # 이번 질문 앞의 예전 대화를 모델에 몇 개까지 보낼지
+# 한 번 물을 때 모델에게 묻는 최대 횟수 (도구 5번 + 마지막 대답 1번). 끝없이 도는 것 막기
+MAX_ROUNDS = 6
+
+# 모델 부를 때마다: 보낼 메시지만 자름 (state의 messages는 그대로)
+@wrap_model_call # 모델을 부르는 일을 감싸는 미들웨어
+def trim_history(request, handler):
+    messages = request.messages
+    # 이번 질문의 위치: 마지막 HumanMessage
+    now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    earlier = messages[:now][-HISTORY_LIMIT:]  # 예전 대화는 최근 20개만
+    while earlier and not isinstance(earlier[0], HumanMessage):
+        earlier = earlier[1:]  # 선생님 질문부터 시작하게 맞춤
+    sent = earlier + messages[now:]
+    print(f"  [기록] 모델에 보냄 {len(sent)}개 (전체 {len(messages)}개)")
+    return handler(request.override(messages=sent))
+
+
+# 모델 부른 뒤마다: 방금 만든 대답의 토큰 수
+@after_model
+def print_tokens(state, runtime):
+    usage = state["messages"][-1].usage_metadata or {}
+    print(f"  [토큰] 읽음 {usage.get('input_tokens')}/{llm.NUM_CTX}, 만듦 {usage.get('output_tokens')}")
+
+
+# 도구 부를 때마다: 이름, 인자, 결과 (오류 결과면 표시)
+@wrap_tool_call
+def log_tool(request, handler):
+    result = handler(request)
+    call = request.tool_call
+    mark = " (오류)" if getattr(result, "status", None) == "error" else ""
+    print(f"  [도구]{mark} {call['name']}({call['args']}) -> {result.content}")
+    return result
+
+
+# 질문 하나에 모델을 MAX_ROUNDS번 넘게 부르려 하면 ModelCallLimitExceededError
+limit_calls = ModelCallLimitMiddleware(run_limit=MAX_ROUNDS, exit_behavior="error")
+
+
+# 도구 안에서 난 오류: 멈추지 않고 "오류: ..."를 도구 결과로 모델에게 줌 (콘솔에는 log_tool이 (오류)로 찍음)
+def tool_error_text(error, request):
+    return f"오류: {error}"
+
+
+tool_errors = ToolErrorMiddleware(on_error=tool_error_text)
+
+
+# 케이 에이전트: 모델 + 도구 + 미들웨어 (앞에 있는 미들웨어가 바깥을 감쌈)
+def create_kei_agent():
+    return create_agent(
+        llm.create_chat_model(reasoning=True),  # 예전 think=True와 같게
+        tools=tools.ALL,
+        middleware=[
+            prepare_question,  # 질문마다: 임베딩 + 문서 검색 → state
+            kei_prompt,        # 모델 부를 때마다: 시스템 프롬프트
+            trim_history,      # 모델 부를 때마다: 보낼 기록 자르기
+            print_tokens,      # 모델 부른 뒤: [토큰]
+            limit_calls,       # 모델 부르기 MAX_ROUNDS번까지
+            log_tool,          # 도구마다: [도구] (tool_errors보다 앞이어야 오류 결과도 찍음)
+            tool_errors,       # 도구 오류 → "오류: ..."
+        ],
+    )
+
+
 # 모델에게 보여 줄 도구 설명서: tools.py의 @tool 함수에서 자동으로 만듦
 TOOLS = [convert_to_openai_tool(t) for t in tools.ALL]
 FUNCTIONS = {t.name: t for t in tools.ALL}  # 이름 → 도구
 
 
-NUM_CTX = 8192  # 모델이 한 번에 읽을 수 있는 토큰 수
-
-
 def ask_model(messages, query):
-    results = memory.recall(query)
-    facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
-    # print("  [기억 검색]", [content for content, created_at in results])
-    doc_results = docs_search.search_docs(query)
+    query_vector = embed_query(query)  # 질문을 한 번만 벡터로
+    doc_results = docs_search.search_docs(query_vector)
     docs = "\n\n".join(doc for score, doc in doc_results) or "(관련 자료 없음)"
     print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
-    
-    system = {
-        "role": "system",
-        "content": SYSTEM["content"]
-            + "\n# 지금 시각\n" + timeutil.to_text(timeutil.now())
-            + "\n# 내가 최근에 한 일 (기록, 오래된 순)\n" + recent_activities()
-            + "\n# 선생님의 다가오는 일정 (오늘부터 7일, [번호]는 취소할 때 씀)\n" + upcoming_schedules()
-            + "\n# 선생님에 대한 기억\n" + facts
-            + "\n# 선생님의 프로젝트 자료\n" + docs,
-    }
+    system = {"role": "system", "content": build_system(query_vector, docs)}
     
 
     recent = messages[-20:]  # 최근 메시지 20개만
@@ -112,10 +210,10 @@ def ask_model(messages, query):
     reply = llm.chat(
         [system] + recent,  # 두 리스트를 합치는 작업
         tools=TOOLS,  # 도구 설명서도 같이 보냄
-        options={"num_ctx": NUM_CTX},
+        options={"num_ctx": llm.NUM_CTX},
         think=True,
     )
-    print(f"  [토큰] 읽음 {llm.LAST_USAGE['prompt']}/{NUM_CTX}, 만듦 {llm.LAST_USAGE['answer']}")
+    print(f"  [토큰] 읽음 {llm.LAST_USAGE['prompt']}/{llm.NUM_CTX}, 만듦 {llm.LAST_USAGE['answer']}")
     return reply
 
 # 대화
@@ -143,10 +241,6 @@ def save_history(messages):
         json.dumps(messages, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-
-
-# 한 번 물을 때 모델에게 묻는 최대 횟수 (도구 5번 + 마지막 대답 1번). 끝없이 도는 것 막기
-MAX_ROUNDS = 6
 
 
 # 말 한마디를 받아 케이의 대답을 돌려줌 (빈 대답이거나 도구를 너무 많이 부르면 None)

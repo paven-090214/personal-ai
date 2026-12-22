@@ -1,6 +1,6 @@
 import psycopg
 
-from embedding import embed_document, embed_query
+from embedding import embed_document
 
 DB = None  # chat.py가 init()으로 연결을 넣어 줌
 
@@ -10,8 +10,8 @@ def init(db):
     DB = db
 
     
-def search_memory(query, k=3, embed=embed_query):
-    q = str(embed(query))  # 질문을 벡터로 바꾸고, DB에 넘기려고 문자열로 변경
+def search_memory(vector, k=3):
+    q = str(vector)  # DB에 넘기려고 문자열로 변경
     try:
         return DB.execute(
             """
@@ -40,10 +40,10 @@ def get_profile():
 
 
 # 대화에 넣을 기억: 프로필 + 질문과 비슷한 기억 k개
-def recall(query, k=10):
+def recall(query_vector, k=10):
     profile = get_profile()
     pinned_ids = {memory_id for memory_id, content, created_at in profile}
-    found = search_memory(query, k=k + len(profile))
+    found = search_memory(query_vector, k=k + len(profile))
 
     facts = [(content, created_at) for memory_id, content, created_at in profile]
     others = [(content, created_at) for memory_id, content, score, created_at in found
@@ -85,7 +85,7 @@ def remember(fact):
     return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
 
 def forget(fact):
-    results = search_memory(fact, k=1, embed=embed_document)
+    results = search_memory(embed_document(fact), k=1)
     if not results:
         return "지울 기억이 없음"
     memory_id, target, score, _ = results[0] # _ : "이 값은 받긴 하지만 쓰지 않는다"는 파이썬의 관례

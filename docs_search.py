@@ -22,8 +22,8 @@ def init():
     DOC_INDEX = build_index(load_docs())  # 시작할 때 한 번만 임베딩
 
 
-def search_docs(query, k=3):
-    return top_k_search(query, DOC_INDEX, k=k, threshold=0.3)  # 0.3 미만은 관계없는 문서로 봄
+def search_docs(query_vector, k=3):
+    return top_k_search(query_vector, DOC_INDEX, k=k, threshold=0.3)  # 0.3 미만은 관계없는 문서로 봄
 
 def search_files(keyword):
     results = []

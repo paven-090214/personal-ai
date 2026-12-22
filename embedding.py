@@ -51,9 +51,7 @@ def build_index(documents):
     return index
 
 # 유사도가 가장 비슷한 k개 찾기
-def top_k_search(query, index, k=3, threshold=0.5):
-    query_vector = embed_query(query)
-
+def top_k_search(query_vector, index, k=3, threshold=0.5):
     results = []
     for doc, doc_vector in index:
         score = cosine_similarity(query_vector, doc_vector)
