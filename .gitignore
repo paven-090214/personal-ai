@@ -8,3 +8,4 @@ history.json
 memory.json
 __pycache__/
 .env
+.venv/
