@@ -1,20 +1,20 @@
 from pathlib import Path
 
-from chunking import chunk_by_heading
+import readers
+from chunking import chunk_by_length
 from embedding import build_index, top_k_search
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
-DOC_FILES = [("README.md", "### "), ("docs/ROADMAP.md", "## ")]  # (파일, 자를 제목)
+DOC_FILES = ["README.md", "docs/ROADMAP.md"]  # 검색할 문서 (자르는 법은 readers와 chunking이 정함)
 DOC_INDEX = []  # init()이 채움
 
 
 def load_docs():
     chunks = []
-    for name, heading in DOC_FILES:
-        text = (Path(__file__).parent / name).read_text(encoding="utf-8")
-        for part in chunk_by_heading(text, heading):
-            if len(part) >= 50:                      # 제목만 있는 짧은 조각은 버림
-                chunks.append(f"[{name}] {part}")    # 출처를 앞에 붙임
+    for name in DOC_FILES:
+        for place, text in chunk_by_length(readers.read(BASE / name)):
+            source = f"{name} > {place}" if place else name  # 제목 앞 글이면 파일 이름만
+            chunks.append(f"[{source}] {text}")  # 출처와 위치를 앞에 붙임
     return chunks
 
 def init():
