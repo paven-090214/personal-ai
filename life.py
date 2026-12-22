@@ -157,7 +157,7 @@ def main():
             activity.init(db)
     # 지난번 기록에서 이어 감. 기록이 없으면(DB 없음, 빠른 시간) 처음부터
     activity.close_unfinished()
-    history = activity.recent()
+    history = activity.recent() or []  # 불러오지 못하면 처음부터 지냄
     bookmarks = activity.bookmarks()  # 문서마다 어디까지 읽었는지
     last_memories = activity.last_memory_ids()  # 직전에 떠올린 기억
     place = history[-1]["place"] if history else "책상"

@@ -1,8 +1,10 @@
 import psycopg
 
+import timeutil
+from datetime import datetime, timedelta
 from psycopg.rows import dict_row
 
-# life.py가 init()으로 연결을 넣어 줌. None이면 저장하지 않음
+# life.py, chat.py가 init()으로 연결을 넣어 줌. None이면 저장하지 않음
 DB = None
 
 def init(db):
@@ -48,21 +50,47 @@ def close_unfinished():
         pass
 
 
-# 최근 기록 n개를 오래된 순서로 돌려줌. 떠올린 기억은 숨기지 않은 것만 문장으로 붙임
+# 케이에게 보여 줄 기록의 칸들 (describe가 쓰는 것). 떠올린 기억은 숨기지 않은 것만 문장으로 붙임
+COLUMNS = (
+    "started_at, ended_at, place, action, said, book, page, thought, status, "
+    "ARRAY(SELECT content FROM memories "
+    "      WHERE id = ANY(activities.memory_ids) AND deleted_at IS NULL) AS facts "
+)
+
+
+# 최근 기록 n개를 오래된 순서로 돌려줌. 불러오지 못하면 None (기록이 없으면 빈 리스트)
+# 떠올린 기억은 숨기지 않은 것만 문장으로 붙임
 def recent(n=10):
     if DB is None:
-        return []
+        return None
     try:
         rows = DB.cursor(row_factory=dict_row).execute(
-            "SELECT started_at, ended_at, place, action, said, book, page, thought, status, "
-            "ARRAY(SELECT content FROM memories "
-            "      WHERE id = ANY(activities.memory_ids) AND deleted_at IS NULL) AS facts "
-            "FROM activities ORDER BY id DESC LIMIT %s",
+            "SELECT " + COLUMNS + "FROM activities ORDER BY id DESC LIMIT %s",
             (n,),
         ).fetchall()
     except psycopg.OperationalError:
-        return []
-    return rows[::-1]  # 최신순으로 꺼냈으니 뒤집어서 오래된 순서로
+        return None
+    return rows[::-1] # 최신순으로 꺼냈으니 뒤집어서 오래된 순서로
+
+
+# 그날(한국 시간 0시~다음 날 0시)에 걸친 기록을 오래된 순서로 돌려줌. 최근 n개까지
+# 불러오지 못하면 None, 날짜 모양이 틀리면 ValueError
+def on_date(day, n=40):
+    start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timeutil.KST)
+    end = start + timedelta(days=1)
+    if DB is None:
+        return None
+    try:
+        rows = DB.cursor(row_factory=dict_row).execute(
+            "SELECT " + COLUMNS + ", COUNT(*) OVER () AS total "
+            "FROM activities "
+            "WHERE started_at < %s AND COALESCE(ended_at, started_at) >= %s "
+            "ORDER BY id DESC LIMIT %s",
+            (end, start, n),
+        ).fetchall()
+    except psycopg.OperationalError:
+        return None
+    return rows[::-1]
 
 
 # 문서마다 다음에 읽을 부분: 끝까지 읽은 마지막 부분 번호
@@ -96,11 +124,13 @@ def last_memory_ids():
 
 # 행동 기록 하나를 케이에게 보여 줄 한 줄로 바꿈
 def describe(a):
-    start = a["started_at"].astimezone()  # DB의 세계 표준시를 한국 시간으로
-    end = f"{a['ended_at'].astimezone():%H:%M}" if a["ended_at"] else "?"
+    start = a["started_at"].astimezone(timeutil.KST)  # DB의 세계 표준시를 한국 시간으로
+    end = f"{a['ended_at'].astimezone(timeutil.KST):%H:%M}" if a["ended_at"] else "?"
     text = f"- {start:%m-%d %H:%M}~{end} {a['place']}에서 {a['action']}"
     if a["status"] == "stopped":
         text += " (하다가 멈춤)"
+    elif a["status"] == "doing":
+        text += " (끝난 기록 없음)"
     if a["said"]:
         text += f' / 한 말: "{a["said"]}"'
     if a["thought"]:

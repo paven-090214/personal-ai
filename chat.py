@@ -1,8 +1,9 @@
 import json
-import llm
-import timeutil
 from pathlib import Path
 
+import llm
+import timeutil
+import activity
 import docs_search
 import memory
 from database import connect
@@ -29,11 +30,46 @@ SYSTEM = {
 - 도구 결과에 '복구했음'이 없으면 되살렸다고 말하지 않는다.
 - 선생님이 지운 기억을 다시 기억해 달라고 하면 restore 도구를 쓴다.
 - 같은 도구를 같은 내용으로 두 번 부르지 않는다. 도구 결과를 받으면 그 결과로 대답한다.
+
+# 내가 한 일
+- '내가 최근에 한 일'은 나 자신의 행동 기록이다. 선생님에 대한 기억과 섞지 않는다.
+- 내가 한 일을 물으면 기록에 있는 것만 말한다. 기록에 없는 일이나 이유는 지어내지 않는다.
+- '내가 최근에 한 일'에 없는 날의 일을 물으면 반드시 recall_activities 도구로 확인한다. 날짜는 '지금 시각'을 보고 2026-12-21처럼 바꿔 쓴다.
+- 도구 결과가 '기록 없음'이면 그날 한 일의 기록이 없다고 말하고, '불러오지 못함'이면 지금은 기록을 볼 수 없다고 말한다.
+- 기록의 '든 생각'은 그때의 내 생각이다. 선생님에 대한 사실로 말하지 않고, 지금도 맞다고 단정하지 않는다.
+- '끝난 기록 없음'인 일은 지금도 하고 있다고 단정하지 않는다.
 """,
 }
 
 def get_time():
     return timeutil.to_text(timeutil.now())
+
+
+# 케이가 최근에 한 일 10개를 프롬프트에 넣을 글로 만듦
+def recent_activities():
+    rows = activity.recent(10)
+    if rows is None:
+        return "(기록을 불러오지 못함. 최근에 한 일을 모름)"
+    if not rows:
+        return "(기록 없음)"
+    return "\n".join(activity.describe(a) for a in rows)
+
+
+# 그날 케이가 한 일을 도구 결과 글로 만듦
+def recall_activities(date):
+    try:
+        rows = activity.on_date(date)
+    except ValueError:
+        return "오류: 날짜는 2026-12-21처럼 써야 함"
+    if rows is None:
+        return "기록을 불러오지 못함. 그날 한 일을 모름"
+    if not rows:
+        return f"{date}: 기록 없음"
+    text = "\n".join(activity.describe(a) for a in rows)
+    total = rows[0]["total"]
+    if total > len(rows):
+        text = f"(전체 {total}개 중 최근 {len(rows)}개만 보여 줌. 그 앞은 모름)\n" + text
+    return text
 
 
 def calculate(expression):
@@ -44,7 +80,8 @@ def calculate(expression):
 
 FUNCTIONS = {"get_time": get_time, "calculate": calculate,
              "remember": memory.remember, "forget": memory.forget,
-            "restore": memory.restore, "search_files": docs_search.search_files}
+             "restore": memory.restore, "search_files": docs_search.search_files,
+             "recall_activities": recall_activities}
 
 # 모델에게 보여 줄 도구 설명서
 # 모델은 함수 코드를 못 보고 이 설명만 보고 무엇을 쓸지 정함
@@ -127,6 +164,20 @@ TOOLS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "recall_activities",
+            "description": "내(케이)가 그날 한 일의 기록을 찾는다. '내가 최근에 한 일'에 없는 날의 일을 물으면 쓴다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "찾을 날짜. 예: 2026-12-21"},
+                },
+                "required": ["date"],
+            },
+        },
+    },
 ]
 
 
@@ -142,6 +193,7 @@ def ask_model(messages, query):
         "role": "system",
         "content": SYSTEM["content"]
             + "\n# 지금 시각\n" + get_time()
+            + "\n# 내가 최근에 한 일 (기록, 오래된 순)\n" + recent_activities()
             + "\n# 선생님에 대한 기억\n" + facts
             + "\n# 선생님의 프로젝트 자료\n" + docs,
     }
@@ -167,6 +219,7 @@ def init():
         raise SystemExit
     migrate(db)
     memory.init(db)
+    activity.init(db)
     docs_search.init()
 
 def load_history():
