@@ -5,6 +5,7 @@ import llm
 import memory
 import activity
 
+from migrate import migrate
 from database import connect
 from datetime import timedelta
 import timeutil
@@ -149,6 +150,7 @@ def wait_until(end, was_away):
 def main():
     db = connect()
     if db is not None:  # 연결이 없으면 기억 없이 지냄
+        migrate(db)  # 표가 없으면 먼저 만듦 (chat.py와 같음)
         memory.init(db)
         DECISION["properties"]["book"]["enum"].append(MEMORIES)
         if SPEED == 1:  # 빠른 시간으로 시험할 때는 기록하지 않음
@@ -218,6 +220,7 @@ def main():
             "action": decision["action"], "said": said, "book": book if book in BOOKS else None,
             "page": page, "thought": thought, "status": status, "facts": facts,
         })
+        del history[:-10]  # 최근 10개만 남김 (전부는 DB에 있음)
 
 
 if __name__ == "__main__":
