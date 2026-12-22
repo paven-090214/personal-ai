@@ -1,5 +1,22 @@
 import json
 from pathlib import Path
+from typing import NotRequired
+
+import httpx
+import ollama
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    AgentState,
+    ModelCallLimitMiddleware,
+    ToolErrorMiddleware,
+    after_model,
+    before_agent,
+    dynamic_prompt,
+    wrap_model_call,
+    wrap_tool_call,
+)
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import llm
 import timeutil
@@ -8,22 +25,12 @@ import schedule
 import docs_search
 import memory
 import tools
-
-from langchain_core.utils.function_calling import convert_to_openai_tool
 from database import connect
 from migrate import migrate
 from embedding import embed_query
-from typing import NotRequired
-from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt
-from langchain_core.messages import HumanMessage
-from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt, wrap_model_call, after_model, wrap_tool_call
-from langchain.agents.middleware import AgentState, before_agent, dynamic_prompt, wrap_model_call, after_model, wrap_tool_call, ModelCallLimitMiddleware, ToolErrorMiddleware
-from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
-from langchain.agents import create_agent
 
-SYSTEM = {
-    "role": "system",
-    "content": (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf-8") + """
+SYSTEM = (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf-8") + """
+
 
 # 생각하는 법
 - 선생님이 무엇을 할지 물으면, 그 일의 목적과 그 목적을 이루는 데 필요한 조건을 먼저 따져 보고 대답한다.
@@ -63,8 +70,7 @@ SYSTEM = {
 - 도구 결과가 '기록 없음'이면 그날 한 일의 기록이 없다고 말하고, '불러오지 못함'이면 지금은 기록을 볼 수 없다고 말한다.
 - 기록의 '든 생각'은 그때의 내 생각이다. 선생님에 대한 사실로 말하지 않고, 지금도 맞다고 단정하지 않는다.
 - '끝난 기록 없음'인 일은 지금도 하고 있다고 단정하지 않는다.
-""",
-}
+"""
 
 
 # 케이가 최근에 한 일 10개를 프롬프트에 넣을 글로 만듦
@@ -93,7 +99,7 @@ def build_system(query_vector, docs):
     results = memory.recall(query_vector)
     facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
     return (
-        SYSTEM["content"]
+        SYSTEM
         + "\n# 지금 시각\n" + timeutil.to_text(timeutil.now())
         + "\n# 내가 최근에 한 일 (기록, 오래된 순)\n" + recent_activities()
         + "\n# 선생님의 다가오는 일정 (오늘부터 7일, [번호]는 취소할 때 씀)\n" + upcoming_schedules()
@@ -191,31 +197,6 @@ def create_kei_agent():
     )
 
 
-# 모델에게 보여 줄 도구 설명서: tools.py의 @tool 함수에서 자동으로 만듦
-TOOLS = [convert_to_openai_tool(t) for t in tools.ALL]
-FUNCTIONS = {t.name: t for t in tools.ALL}  # 이름 → 도구
-
-
-def ask_model(messages, query):
-    query_vector = embed_query(query)  # 질문을 한 번만 벡터로
-    doc_results = docs_search.search_docs(query_vector)
-    docs = "\n\n".join(doc for score, doc in doc_results) or "(관련 자료 없음)"
-    print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
-    system = {"role": "system", "content": build_system(query_vector, docs)}
-    
-
-    recent = messages[-20:]  # 최근 메시지 20개만
-    while recent and recent[0]["role"] != "user":
-        recent = recent[1:]  # 내 질문부터 시작하게 맞춤
-    reply = llm.chat(
-        [system] + recent,  # 두 리스트를 합치는 작업
-        tools=TOOLS,  # 도구 설명서도 같이 보냄
-        options={"num_ctx": llm.NUM_CTX},
-        think=True,
-    )
-    print(f"  [토큰] 읽음 {llm.LAST_USAGE['prompt']}/{llm.NUM_CTX}, 만듦 {llm.LAST_USAGE['answer']}")
-    return reply
-
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
 
@@ -243,45 +224,70 @@ def save_history(messages):
     )
 
 
-# 말 한마디를 받아 케이의 대답을 돌려줌 (빈 대답이거나 도구를 너무 많이 부르면 None)
-def chat(messages, text):
-    messages.append({"role": "user", "content": text})
-
-    for _ in range(MAX_ROUNDS):
-        reply = ask_model(messages, text)
-        reply.pop("thinking", None)
-        if not reply.get("content") and not reply.get("tool_calls"):
-            return None
-        messages.append(reply)
-
-        if not reply.get("tool_calls"):  # 도구 부탁이 없으면 대답 완료
-            return reply["content"]
-
-        for call in reply["tool_calls"]:  # 부탁받은 도구 실행
-            name = call["function"]["name"]
-            args = call["function"]["arguments"]
-            try:
-                result = FUNCTIONS[name].invoke(args)
-            except Exception as e:
-                result = f"오류: {e}"
-            print(f"  [도구] {name}({args}) -> {result}")
-            messages.append({"role": "tool", "tool_name": name, "content": result})
-    print(f"  [멈춤] 도구를 {MAX_ROUNDS - 1}번 넘게 불러서 멈췄어요.")
+# 정상으로 끝났는지: 마지막이 도구 부탁 없는 AIMessage이고 글이 있어야 대답
+def final_answer(state):
+    last = state["messages"][-1] if state else None
+    if isinstance(last, AIMessage) and not last.tool_calls and last.text.strip():
+        return str(last.text)
     return None
+
+
+# 대답은 못 했지만 이번 질문에서 이미 실행된 도구를 알려 줌 (DB는 바로 반영돼서, 다시 물으면 또 실행될 수 있음)
+def warn_done_tools(state):
+    if not state:
+        return
+    msgs = state["messages"] 
+    # isinstance(값, 종류): "이 값이 이 종류(클래스)인가?" -> True나 False
+    # enumerate: 리스트를 돌면서 번호를 같이 붙여 주는 함수
+    now = max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage))
+    for m in msgs[now:]:
+        if isinstance(m, ToolMessage):
+            print(f"  [주의] 이미 실행된 도구: {m.name} -> {m.content}")
+
+
+# 말 한마디를 받아 케이의 대답을 돌려줌. 대답이 있을 때만 messages에 (질문, 대답)을 더함
+# agent : 케이 에이전트
+# messages : 최근 대화 기록
+# text : 현재 질문
+def chat(agent, messages, text):
+    state = None
+    try:
+        for state in agent.stream(
+            {"messages": messages + [{"role": "user", "content": text}]},
+            config={"max_concurrency": 1},  # 도구를 하나씩 실행 (DB 연결 하나를 같이 씀)
+            stream_mode="values",
+        ):
+            pass  # 단계마다 state를 받아 둠 → 오류로 멈춰도 마지막 state가 남음
+        answer = final_answer(state)
+    except ModelCallLimitExceededError:
+        print(f"  [멈춤] 모델을 {MAX_ROUNDS}번 넘게 부르려 해서 멈췄어요.")
+        answer = None
+    except (OSError, httpx.HTTPError, ollama.ResponseError, ValueError) as e:
+        print(f"  [오류] {type(e).__name__}: {e}")
+        answer = None
+
+    if answer is None:
+        warn_done_tools(state)
+        return None
+    messages += [{"role": "user", "content": text}, {"role": "assistant", "content": answer}]
+    return answer
+
 
 def main():
     init()
+    agent = create_kei_agent()  # DB 연결(init) 뒤에 만듦
     messages = load_history()
     while True:
         text = input("나: ")
         if text == "q":
             break
-        answer = chat(messages, text)
-        save_history(messages)
+        answer = chat(agent, messages, text)
         if answer is None:
             print("[대답 없음] 다시 물어봐 주세요.")
         else:
+            save_history(messages)  # 대답이 있을 때만 바뀌니까 그때만 저장
             print("케이:", answer)
+
 
 if __name__ == "__main__":
     main()

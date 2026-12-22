@@ -4,7 +4,7 @@ docs/game_plan.md
 CLAUDE.md
 AGENTS.md
 docs/*.md
-history.json
+history*.json
 memory.json
 __pycache__/
 .env
