@@ -23,9 +23,9 @@ def is_away():
 
 
 # 케이에게 보여 줄 선생님의 상태
-def describe(returned):
+def describe(returned, away):
     if returned:
         return "방금 자리로 돌아옴"
-    if is_away():
+    if away:
         return f"자리에 없는 것 같음 ({idle_seconds() / 60:.0f}분째 컴퓨터를 안 씀)"
     return "자리에 있음 (컴퓨터를 쓰는 중)"

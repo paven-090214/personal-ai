@@ -59,9 +59,9 @@ def format_fact(content, created_at):
 def random_memories(k=3, exclude=()):
     try:
         return DB.execute(
-            "SELECT content, created_at FROM memories "
+            "SELECT id, content, created_at FROM memories "
             "WHERE deleted_at IS NULL "
-            "AND content <> ALL(%s::text[]) "  # exclude에 있는 기억은 뺌
+            "AND id <> ALL(%s::int[]) " # exclude에 있는 기억은 뺌
             "ORDER BY random() "
             "LIMIT %s",
             (list(exclude), k),
