@@ -13,7 +13,7 @@ from chunking import chunk_by_heading
 BASE = Path(__file__).parent
 PERSONA = (BASE / "docs" / "persona.md").read_text(encoding="utf-8")
 PLACES = ["책상", "책장", "창가", "화이트보드", "소파"]
-SPEED = 600  # 1이면 실제 시간, 600이면 1초가 10분
+SPEED = 1  # 1이면 실제 시간, 600이면 1초가 10분
 START = datetime.now().astimezone()  # 한국 시간대를 붙인 시각
 
 # 케이가 읽을 수 있는 문서: 제목 -> (파일, 자를 제목)
@@ -104,10 +104,29 @@ def merge_short(parts, min_len=60):
         merged.append(carry.strip())
     return merged
 
+
+# 행동 기록 하나를 케이에게 보여 줄 한 줄로 바꿈
+def describe(a):
+    start = a["started_at"].astimezone()  # DB의 세계 표준시를 한국 시간으로
+    end = f"{a['ended_at'].astimezone():%H:%M}" if a["ended_at"] else "?"
+    text = f"- {start:%m-%d %H:%M}~{end} {a['place']}에서 {a['action']}"
+    if a["status"] == "stopped":
+        text += " (하다가 멈춤)"
+    if a["said"]:
+        text += f' / 한 말: "{a["said"]}"'
+    if a["thought"]:
+        if a["page"]:
+            text += f" / [읽음] {a['book']} {a['page']}부분"
+        elif a["facts"]:
+            text += f" / [기억] {' / '.join(a['facts'])}"
+        text += f" / 든 생각: {a['thought']}"
+    return text
+
+
 # 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌
 def decide(now, place, history, sensei):
     weekday = "월화수목금토일"[now.weekday()]
-    recent = "\n".join(history[-10:]) or "(아직 없음)"  # 최근 10개만
+    recent = "\n".join(describe(a) for a in history[-10:]) or "(아직 없음)"  # 최근 10개만
     decision = ask(
         f"지금 시각: {now:%Y-%m-%d %H:%M} ({weekday}요일)\n"
         f"지금 있는 곳: {place}\n"
@@ -143,7 +162,7 @@ def look_back(last):
     memories = memory.random_memories(exclude=last) or memory.random_memories()
     last[:] = [memory_id for memory_id, content, created_at in memories]  # 이번에 떠올린 기억 번호로 바꿔 둠
     if not memories:  # 기억이 없거나 연결이 끊김
-        return None, "", ""
+        return None, [], ""
     facts = "\n".join(memory.format_fact(content, created_at) for memory_id, content, created_at in memories)
     review = ask(
         "너는 방금 선생님에 대한 기억을 떠올렸다.\n"
@@ -152,7 +171,7 @@ def look_back(last):
         "기억에 없는 것은 지어내지 말고, 기억에 나오지 않은 사람은 꺼내지 마.",
         REVIEW,
     )
-    return list(last), " / ".join(content for memory_id, content, created_at in memories), review["thought"]
+    return list(last), [content for memory_id, content, created_at in memories], review["thought"]
 
 # 케이의 시계: 실제로 흐른 시간에 SPEED를 곱함
 def clock():
@@ -176,10 +195,14 @@ def main():
         DECISION["properties"]["book"]["enum"].append(MEMORIES)
         if SPEED == 1:  # 빠른 시간으로 시험할 때는 기록하지 않음
             activity.init(db)
-    place = "책상"
-    history = []
-    bookmarks = {}  # 문서마다 어디까지 읽었는지
-    last_memories = []  # 직전에 떠올린 기억
+    # 지난번 기록에서 이어 감. 기록이 없으면(DB 없음, 빠른 시간) 처음부터
+    activity.close_unfinished()
+    history = activity.recent()
+    bookmarks = activity.bookmarks()  # 문서마다 어디까지 읽었는지
+    last_memories = activity.last_memory_ids()  # 직전에 떠올린 기억
+    place = history[-1]["place"] if history else "책상"
+    if history:
+        print(f"[이어 감] 최근 기록 {len(history)}개, 지금 있는 곳: {place}, 책갈피: {bookmarks}")
     was_away = presence.is_away()
     while True:
         away = presence.is_away()  # 한 번만 확인하고 같이 씀
@@ -202,11 +225,9 @@ def main():
         start = clock()  # 생각하는 데 걸린 시간은 빼고, 지금부터 시작
         end = start + timedelta(minutes=decision["minutes"])
         print(f"[{start:%H:%M}~{end:%H:%M}] {place} → {decision['place']}: {decision['action']}  (선생님: {sensei})")
-        note = ""
         said = decision["monologue"].strip()
         if said:  # 빈 말이면 조용히 있는 것
             print(f'    "{said}"')
-            note = f' / 한 말: "{said}"'
         place = decision["place"]
         activity_id = activity.start(start, place, decision["action"], said, book if book in BOOKS else None)
 
@@ -216,12 +237,12 @@ def main():
         stopped = now < end
 
         # 3. 다 했으면 그때 읽거나 떠올리고 생각함. 멈췄으면 하지 않음 (책갈피도 그대로)
-        page, memory_ids, thought = None, None, ""
+        page, memory_ids, facts, thought = None, None, [], ""
         if not stopped:
             try:
                 if book == MEMORIES:
                     memory_ids, facts, thought = look_back(last_memories)
-                    label = f"[기억] {facts}"
+                    label = f"[기억] {' / '.join(facts)}"
                 elif book != "없음":
                     page, total, thought = read_book(book, bookmarks)
                     label = f"[읽음] {book} {page}/{total}"
@@ -230,11 +251,15 @@ def main():
         if thought:
             print(f"    {label}")
             print(f"    [생각] {thought}")
-            note += f" / {label} / 든 생각: {thought}"
 
         # 4. 끝: 끝난 시각과 결과를 기록
-        activity.finish(activity_id, min(now, end), "stopped" if stopped else "done", page, memory_ids, thought)
-        history.append(f"- {start:%m-%d %H:%M}~{min(now, end):%H:%M} {place}에서 {decision['action']}{' (하다가 멈춤)' if stopped else ''}{note}")
+        status = "stopped" if stopped else "done"
+        activity.finish(activity_id, min(now, end), status, page, memory_ids, thought)
+        history.append({
+            "started_at": start, "ended_at": min(now, end), "place": place,
+            "action": decision["action"], "said": said, "book": book if book in BOOKS else None,
+            "page": page, "thought": thought, "status": status, "facts": facts,
+        })
 
 
 if __name__ == "__main__":

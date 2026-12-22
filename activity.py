@@ -1,5 +1,7 @@
 import psycopg
 
+from psycopg.rows import dict_row
+
 # life.py가 init()으로 연결을 넣어 줌. None이면 저장하지 않음
 DB = None
 
@@ -34,3 +36,59 @@ def finish(activity_id, ended_at, status, page=None, memory_ids=None, thought=No
         )
     except psycopg.OperationalError:
         pass
+
+
+# 꺼질 때 "하는 중"으로 남은 기록을 "멈춤"으로 고침 (언제 꺼졌는지는 몰라서 끝난 시각은 비워 둠)
+def close_unfinished():
+    if DB is None:
+        return
+    try:
+        DB.execute("UPDATE activities SET status = 'stopped' WHERE status = 'doing'")
+    except psycopg.OperationalError:
+        pass
+
+
+# 최근 기록 n개를 오래된 순서로 돌려줌. 떠올린 기억은 숨기지 않은 것만 문장으로 붙임
+def recent(n=10):
+    if DB is None:
+        return []
+    try:
+        rows = DB.cursor(row_factory=dict_row).execute(
+            "SELECT started_at, ended_at, place, action, said, book, page, thought, status, "
+            "ARRAY(SELECT content FROM memories "
+            "      WHERE id = ANY(activities.memory_ids) AND deleted_at IS NULL) AS facts "
+            "FROM activities ORDER BY id DESC LIMIT %s",
+            (n,),
+        ).fetchall()
+    except psycopg.OperationalError:
+        return []
+    return rows[::-1]  # 최신순으로 꺼냈으니 뒤집어서 오래된 순서로
+
+
+# 문서마다 다음에 읽을 부분: 끝까지 읽은 마지막 부분 번호
+def bookmarks():
+    if DB is None:
+        return {}
+    try:
+        rows = DB.execute(
+            "SELECT DISTINCT ON (book) book, page FROM activities "
+            "WHERE status = 'done' AND page IS NOT NULL "
+            "ORDER BY book, id DESC"
+        ).fetchall()
+    except psycopg.OperationalError:
+        return {}
+    return dict(rows)
+
+
+# 가장 최근에 떠올린 기억 번호들
+def last_memory_ids():
+    if DB is None:
+        return []
+    try:
+        row = DB.execute(
+            "SELECT memory_ids FROM activities "
+            "WHERE memory_ids IS NOT NULL ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except psycopg.OperationalError:
+        return []
+    return row[0] if row else []
