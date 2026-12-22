@@ -1,25 +1,12 @@
 import json
-import urllib.request
 import math
 
+import llm
+
+# 임베딩 벡터 생성
 # 임베딩 벡터 생성
 def get_embedding(text):
-    body = json.dumps({ # Python 객체를 JSON 문자열로 직렬화
-        "model": "embeddinggemma",
-        "input": text,
-    }).encode() # 글자를 바이트(0~255 숫자)로 바꾸는 작업
-
-    req = urllib.request.Request(
-        "http://127.0.0.1:11434/api/embed",
-        data=body,
-        headers={"Content-Type": "application/json"},
-    )
-
-    with urllib.request.urlopen(req) as res:  # ① 보내고 기다리고 받기
-        data = json.load(res)                 # ② 받은 값을 딕셔너리로
-                                            # ③ 블록 끝 → 연결 닫기
-
-    return data["embeddings"][0]
+    return llm.embed(text)
 
 # embeddinggemma가 권장하는 머리말
 QUERY_PREFIX = "task: search result | query: "

@@ -92,3 +92,21 @@ def last_memory_ids():
     except psycopg.OperationalError:
         return []
     return row[0] if row else []
+
+
+# 행동 기록 하나를 케이에게 보여 줄 한 줄로 바꿈
+def describe(a):
+    start = a["started_at"].astimezone()  # DB의 세계 표준시를 한국 시간으로
+    end = f"{a['ended_at'].astimezone():%H:%M}" if a["ended_at"] else "?"
+    text = f"- {start:%m-%d %H:%M}~{end} {a['place']}에서 {a['action']}"
+    if a["status"] == "stopped":
+        text += " (하다가 멈춤)"
+    if a["said"]:
+        text += f' / 한 말: "{a["said"]}"'
+    if a["thought"]:
+        if a["page"]:
+            text += f" / [읽음] {a['book']} {a['page']}부분"
+        elif a["facts"]:
+            text += f" / [기억] {' / '.join(a['facts'])}"
+        text += f" / 든 생각: {a['thought']}"
+    return text

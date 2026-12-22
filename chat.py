@@ -1,6 +1,6 @@
 import json
-import urllib.request
-from datetime import datetime
+import llm
+import timeutil
 from pathlib import Path
 
 import docs_search
@@ -33,7 +33,7 @@ SYSTEM = {
 }
 
 def get_time():
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return timeutil.to_text(timeutil.now())
 
 
 def calculate(expression):
@@ -150,25 +150,12 @@ def ask_model(messages, query):
     recent = messages[-20:]  # 최근 메시지 20개만
     while recent and recent[0]["role"] != "user":
         recent = recent[1:]  # 내 질문부터 시작하게 맞춤
-    body = json.dumps({
-        "model": "gemma4:12b",
-        "messages": [system] + recent, # 두 리스트를 합치는 작업
-        "tools": TOOLS,  # 도구 설명서도 같이 보냄
-        "stream": False, # 실시간 토큰 출력 여부
-        "options": {"num_ctx": 8192},
-        "think": True,
-    }).encode()
-    # encode()는 JSON 문자열을 HTTP 요청에 사용할 바이트 데이터로 변환
-
-    req = urllib.request.Request(
-        "http://127.0.0.1:11434/api/chat",
-        data=body,
-        headers={"Content-Type": "application/json"},
+    return llm.chat(
+        [system] + recent,  # 두 리스트를 합치는 작업
+        tools=TOOLS,  # 도구 설명서도 같이 보냄
+        options={"num_ctx": 8192},
+        think=True,
     )
-
-    # 이 함수의 최종 반환값은 문자열이 아니라 AI의 메시지 정보를 담은 딕셔너리
-    with urllib.request.urlopen(req) as res:
-        return json.load(res)["message"]
 
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일

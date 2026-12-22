@@ -1,20 +1,21 @@
 import json
 import time
 import presence
-import urllib.request
+import llm
 import memory
 import activity
 
 from database import connect
-from datetime import datetime, timedelta
+from datetime import timedelta
+import timeutil
 from pathlib import Path
-from chunking import chunk_by_heading
+from chunking import chunk_by_heading, merge_short
 
 BASE = Path(__file__).parent
 PERSONA = (BASE / "docs" / "persona.md").read_text(encoding="utf-8")
 PLACES = ["책상", "책장", "창가", "화이트보드", "소파"]
 SPEED = 1  # 1이면 실제 시간, 600이면 1초가 10분
-START = datetime.now().astimezone()  # 한국 시간대를 붙인 시각
+START = timeutil.now()  # 한국 시간대를 붙인 시각
 
 # 케이가 읽을 수 있는 문서: 제목 -> (파일, 자를 제목)
 BOOKS = {
@@ -69,66 +70,23 @@ REVIEW = {
 
 # 모델에게 묻고, 정해진 모양(shape)의 답을 딕셔너리로 돌려줌
 def ask(text, shape):
-    body = json.dumps({
-        "model": "gemma4:12b",
-        "messages": [
+    reply = llm.chat(
+        [
             {"role": "system", "content": PERSONA + RULES},
             {"role": "user", "content": text},
         ],
-        "format": shape,  # 이 모양으로만 답하게 함
-        "stream": False,
-        "options": {"num_ctx": 8192, "num_predict": 300},  # 답은 최대 300토큰
-        "think": False,
-    }).encode()
-    req = urllib.request.Request(
-        "http://127.0.0.1:11434/api/chat",
-        data=body,
-        headers={"Content-Type": "application/json"},
+        format=shape,  # 이 모양으로만 답하게 함
+        options={"num_ctx": 8192, "num_predict": 300},  # 답은 최대 300토큰
+        think=False,
     )
-    with urllib.request.urlopen(req, timeout=120) as res:
-        return json.loads(json.load(res)["message"]["content"])
-
-
-# 짧은 조각(제목뿐인 부분)은 다음 조각 앞에 붙임
-def merge_short(parts, min_len=60):
-    merged = []
-    carry = ""  # 아직 붙이지 못하고 들고 있는 짧은 조각
-    for part in parts:
-        part = carry + part
-        if len(part) < min_len:  # 아직 짧으면 들고 다음으로
-            carry = part + "\n\n"
-        else:
-            merged.append(part)
-            carry = ""
-    if carry:  # 마지막 조각이 짧으면 그대로 넣음
-        merged.append(carry.strip())
-    return merged
-
-
-# 행동 기록 하나를 케이에게 보여 줄 한 줄로 바꿈
-def describe(a):
-    start = a["started_at"].astimezone()  # DB의 세계 표준시를 한국 시간으로
-    end = f"{a['ended_at'].astimezone():%H:%M}" if a["ended_at"] else "?"
-    text = f"- {start:%m-%d %H:%M}~{end} {a['place']}에서 {a['action']}"
-    if a["status"] == "stopped":
-        text += " (하다가 멈춤)"
-    if a["said"]:
-        text += f' / 한 말: "{a["said"]}"'
-    if a["thought"]:
-        if a["page"]:
-            text += f" / [읽음] {a['book']} {a['page']}부분"
-        elif a["facts"]:
-            text += f" / [기억] {' / '.join(a['facts'])}"
-        text += f" / 든 생각: {a['thought']}"
-    return text
+    return json.loads(reply["content"])  # 글자로 온 답을 딕셔너리로
 
 
 # 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌
 def decide(now, place, history, sensei):
-    weekday = "월화수목금토일"[now.weekday()]
-    recent = "\n".join(describe(a) for a in history[-10:]) or "(아직 없음)"  # 최근 10개만
+    recent = "\n".join(activity.describe(a) for a in history[-10:]) or "(아직 없음)"  # 최근 10개만
     decision = ask(
-        f"지금 시각: {now:%Y-%m-%d %H:%M} ({weekday}요일)\n"
+        f"지금 시각: {timeutil.to_text(now)}\n"
         f"지금 있는 곳: {place}\n"
         f"갈 수 있는 곳: {', '.join(PLACES)}\n"
         f"읽을 수 있는 문서: {', '.join(BOOKS)}\n"
@@ -175,7 +133,7 @@ def look_back(last):
 
 # 케이의 시계: 실제로 흐른 시간에 SPEED를 곱함
 def clock():
-    return START + (datetime.now().astimezone() - START) * SPEED
+    return START + (timeutil.now() - START) * SPEED
 
 # 일이 끝나거나 선생님이 돌아올 때까지 기다림. 마지막으로 본 자리 비움 여부를 돌려줌
 def wait_until(end, was_away):
