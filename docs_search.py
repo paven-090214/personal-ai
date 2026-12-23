@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import documents
@@ -6,6 +7,7 @@ from chunking import chunk_by_length
 from embedding import build_index, top_k_search
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
+SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_files가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
 THRESHOLD = 0.3  # 이보다 낮으면 관계없는 문서로 봄 (README, 책장 모두)
@@ -39,16 +41,21 @@ def docs_text(results, db_ok):
     return "\n\n".join(parts) or "(관련 자료 없음)"
 
 
+# 프로젝트 폴더의 .md, .py에서 keyword가 들어간 줄 찾기 (책장 문서는 search_documents가 맡음)
 def search_files(keyword):
+    library = documents.library_dir().resolve()  # .env로 위치를 바꿔도 그 폴더를 뺌
     results = []
-    # recursive glob : 특정 폴더와 그 하위 폴더까지 탐색하면서 조건에 맞는 파일이나 폴더를 찾는 기능
-    for path in BASE.rglob("*"): 
-        if path.suffix not in (".md", ".py"):
-            continue                          # .md, .py만 검색
-        lines = path.read_text(encoding="utf-8").splitlines()
-        for i, line in enumerate(lines):
-            if keyword in line: # 이 줄에 keyword가 있으면
-                results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}") # "파일:줄번호: 내용" 형태로
+    for folder, dirs, names in os.walk(BASE):
+        # dirs를 그 자리에서 고치면 os.walk가 빠진 폴더에는 아예 들어가지 않음
+        dirs[:] = sorted(d for d in dirs
+                         if d not in SKIP_DIRS and (Path(folder) / d).resolve() != library)
+        for name in sorted(names):
+            path = Path(folder) / name
+            if path.suffix not in (".md", ".py"):
+                continue  # .md, .py만 검색
+            for i, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+                if keyword in line:  # 이 줄에 keyword가 있으면
+                    results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}")  # "파일:줄번호: 내용"
     if not results:
         return "찾지 못했음"
-    return "\n".join(results[:10]) # 너무 많으면 10개까지만
+    return "\n".join(results[:10])  # 너무 많으면 10개까지만
