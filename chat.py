@@ -232,6 +232,10 @@ def final_answer(state):
     return None
 
 
+# 다시 실행하면 DB가 또 바뀌는 도구 (읽기 도구는 다시 해도 안전해서 경고하지 않음)
+WRITE_TOOLS = {"remember", "forget", "restore", "add_schedule", "cancel_schedule"}
+
+
 # 대답은 못 했지만 이번 질문에서 이미 실행된 도구를 알려 줌 (DB는 바로 반영돼서, 다시 물으면 또 실행될 수 있음)
 def warn_done_tools(state):
     if not state:
@@ -241,7 +245,7 @@ def warn_done_tools(state):
     # enumerate: 리스트를 돌면서 번호를 같이 붙여 주는 함수
     now = max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage))
     for m in msgs[now:]:
-        if isinstance(m, ToolMessage):
+        if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS:
             print(f"  [주의] 이미 실행된 도구: {m.name} -> {m.content}")
 
 
