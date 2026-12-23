@@ -8,8 +8,6 @@ from psycopg.rows import dict_row
 BASE = Path(__file__).resolve().parent  # 프로젝트 폴더
 DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
 
-DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
-
 
 def init(db):
     global DB

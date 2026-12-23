@@ -23,6 +23,7 @@ import timeutil
 import activity
 import schedule
 import docs_search
+import documents
 import memory
 import tools
 from database import connect
@@ -125,11 +126,11 @@ class KeiState(AgentState):
 def prepare_question(state, runtime):
     question = next(m for m in reversed(state["messages"]) if isinstance(m, HumanMessage))
     query_vector = embed_query(question.content)
-    doc_results = docs_search.search_docs(query_vector)
-    print("  [문서 검색]", [doc[:40] for score, doc in doc_results])
+    doc_results, db_ok = docs_search.search_docs(query_vector)
+    print("  [문서 검색]", [text[:40] for score, text in doc_results], "" if db_ok else "(책장 DB 실패)")
     return {
         "query_vector": query_vector,
-        "docs_text": "\n\n".join(doc for score, doc in doc_results) or "(관련 자료 없음)",
+        "docs_text": docs_search.docs_text(doc_results, db_ok),
     }
 
 
@@ -216,6 +217,7 @@ def init():
     activity.init(db)
     schedule.init(db)
     docs_search.init()
+    documents.init(db)
 
 def load_history():
     if HISTORY.exists():
