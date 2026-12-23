@@ -40,6 +40,7 @@ SYSTEM = (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf
 - 시간이나 날짜가 필요하면 반드시 get_time 도구를 쓴다.
 - 선생님이 자신의 정보(이름, 취향, 생일, 목표 등)를 말하거나 기억해 달라고 하면 반드시 remember 도구로 저장한다.
 - 이미 기억하고 있는 내용은 다시 저장하지 않는다.
+- '선생님에 대한 기억'이 '불러오지 못함'이면 저장된 기억이 없다고 단정하지 않는다. 지금은 기억을 확인할 수 없다고 말한다. 지금 대화에서 나온 정보는 써도 된다.
 - 선생님의 공부 자료, 로드맵, 코드에 대해 물으면 search_files 도구로 찾아보고 대답한다.
 - 도구 결과에 없는 내용을 확인했다고 말하지 않는다. 찾지 못했으면 찾지 못했다고 말한다.
 - 선생님이 기억을 지워 달라고 하면 반드시 forget 도구를 쓴다. 도구 결과에 '삭제했음'이 없으면 지웠다고 말하지 않는다.
@@ -97,7 +98,12 @@ def upcoming_schedules():
 # 기억·일정은 부를 때마다 DB에서 새로 읽음 (forget, add_schedule 뒤에도 최신)
 def build_system(query_vector, docs):
     results = memory.recall(query_vector)
-    facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
+    if results is None:
+        facts = "(기억을 불러오지 못함. 선생님에 대한 기억이 있는지 없는지 모름)"
+    elif not results:
+        facts = "(저장된 기억 없음)"
+    else:
+        facts = "\n".join(memory.format_fact(content, created_at) for content, created_at in results)
     return (
         SYSTEM
         + "\n# 지금 시각\n" + timeutil.to_text(timeutil.now())

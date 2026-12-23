@@ -10,7 +10,10 @@ def init(db):
     DB = db
 
     
+# 질문과 비슷한 기억 k개. 실패하면 None (기억이 없으면 [])
 def search_memory(vector, k=3):
+    if DB is None:
+        return None
     q = str(vector)  # DB에 넘기려고 문자열로 변경
     try:
         return DB.execute(
@@ -25,10 +28,13 @@ def search_memory(vector, k=3):
         ).fetchall()
     except psycopg.OperationalError:
         print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
-        return []
+        return None
 
-# 항상 보여 줄 기억 (프로필)
+
+# 항상 보여 줄 기억 (프로필). 실패하면 None
 def get_profile():
+    if DB is None:
+        return None
     try:
         return DB.execute(
             "SELECT id, content, created_at FROM memories "
@@ -36,24 +42,31 @@ def get_profile():
             "ORDER BY id"
         ).fetchall()
     except psycopg.OperationalError:
-        return []
+        print("  [기억 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
 
 
-# 대화에 넣을 기억: 프로필 + 질문과 비슷한 기억 k개
+# 대화에 넣을 기억: 프로필 + 질문과 비슷한 기억 k개. 실패하면 None (기억이 없으면 [])
 def recall(query_vector, k=10):
     profile = get_profile()
+    if profile is None:
+        return None  # 프로필부터 실패하면 검색도 안 함
     pinned_ids = {memory_id for memory_id, content, created_at in profile}
     found = search_memory(query_vector, k=k + len(profile))
+    if found is None:
+        return None
 
     facts = [(content, created_at) for memory_id, content, created_at in profile]
     others = [(content, created_at) for memory_id, content, score, created_at in found
               if memory_id not in pinned_ids]  # 프로필과 겹치면 뺌
     return facts + others[:k]
 
+
 def format_fact(content, created_at):
     if created_at is None:
         return f"- (날짜 모름) {content}"
     return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
+
 
 # 케이가 혼자 떠올릴 기억: 무작위로 k개. exclude에 있는 기억은 뺌
 def random_memories(k=3, exclude=()):
@@ -68,6 +81,7 @@ def random_memories(k=3, exclude=()):
         ).fetchall()
     except psycopg.OperationalError:
         return []
+
 
 def remember(fact):
     try:
@@ -84,8 +98,11 @@ def remember(fact):
         return "저장했음"
     return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
 
+
 def forget(fact):
     results = search_memory(embed_document(fact), k=1)
+    if results is None:  # None을 먼저 봄: None과 []는 둘 다 not이 참이라 순서가 바뀌면 실패가 "없음"이 됨
+        return "실패: 기억 DB에 연결할 수 없어서 찾지 못했음"
     if not results:
         return "지울 기억이 없음"
     memory_id, target, score, _ = results[0] # _ : "이 값은 받긴 하지만 쓰지 않는다"는 파이썬의 관례
