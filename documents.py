@@ -41,7 +41,7 @@ def save(path, title, file_hash, index_version, chunks, vectors, old=None):
             "INSERT INTO doc_chunks (document_id, chunk_index, location, content, embedding) "
             "VALUES (%s, %s, %s, %s, %s::vector)",
             [(document_id, i, place, text, str(vector))
-             for i, ((place, text), vector) in enumerate(zip(chunks, vectors))],
+             for i, ((place, text), vector) in enumerate(zip(chunks, vectors, strict=True))],
         )
     return document_id
 
