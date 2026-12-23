@@ -9,6 +9,11 @@ def init(db):
     global DB
     DB = db
 
+
+# 기억 DB를 쓸 수 있는지. 끊김이 감지되면 closed도 True (감지 안 된 끊김은 쓸 때 OperationalError)
+def available():
+    return DB is not None and not DB.closed
+
     
 # 질문과 비슷한 기억 k개. 실패하면 None (기억이 없으면 [])
 def search_memory(vector, k=3):
@@ -68,8 +73,10 @@ def format_fact(content, created_at):
     return f"- ({created_at.astimezone():%Y-%m-%d %H:%M}) {content}"
 
 
-# 케이가 혼자 떠올릴 기억: 무작위로 k개. exclude에 있는 기억은 뺌
+# 케이가 혼자 떠올릴 기억: 무작위로 k개. exclude에 있는 기억은 뺌. 실패하면 None (기억이 없으면 [])
 def random_memories(k=3, exclude=()):
+    if DB is None:
+        return None
     try:
         return DB.execute(
             "SELECT id, content, created_at FROM memories "
@@ -80,7 +87,7 @@ def random_memories(k=3, exclude=()):
             (list(exclude), k),
         ).fetchall()
     except psycopg.OperationalError:
-        return []
+        return None
 
 
 def remember(fact):

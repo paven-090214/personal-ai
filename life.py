@@ -1,10 +1,14 @@
-import json
+import re
+import httpx
+import ollama
 import time
 import presence
 import llm
 import memory
 import activity
 
+from typing import Literal
+from pydantic import BaseModel, field_validator
 from migrate import migrate
 from database import connect
 from datetime import timedelta
@@ -28,7 +32,11 @@ BOOKS = {
 
 MEMORIES = "선생님과의 기억"  # book에서 이걸 고르면 문서 대신 기억을 돌아봄
 
-RULES = """
+# 모델에게 묻다가 날 수 있는 오류: 연결 끊김·시간 초과(httpx), 모델 없음(ollama), 잘못된 답(ValueError), DB·파일(OSError)
+ERRORS = (OSError, ValueError, httpx.HTTPError, ollama.ResponseError)
+
+# 무엇을 할지 정할 때(Decision)의 규칙
+DECISION_RULES = """
 
 # 지금 상황
 - 너는 선생님의 사무실에서 지내고 있다. 지금은 선생님과 대화하는 중이 아니다.
@@ -44,44 +52,61 @@ RULES = """
 - book: 문서를 읽기로 했으면 그 문서의 제목, 기억을 돌아보기로 했으면 "선생님과의 기억", 둘 다 아니면 "없음". 문서는 책장에서 읽는다.
 - place: 그 일을 할 장소. 다른 곳으로 가서 할 일이면 도착할 곳을 쓴다.
 - minutes: 그 일을 할 시간(분). 잠은 몇 시간, 가벼운 일은 몇십 분처럼 실제로 걸릴 만큼 쓴다.
-- monologue: 소리 내어 하는 말. 선생님이 자리에 있으면 보통은 조용히 지내므로 빈 문자열("")로 두고, 방금 돌아왔거나 꼭 할 말이 있을 때만 선생님에게 한마디 한다. 선생님이 없으면 혼잣말을 한다. 케이의 말투로 한두 문장을 쓴다. 존댓말을 쓰고, 자신은 "나"가 아니라 "저", "제"라고 한다. 최근에 한 말과 비슷한 말은 되풀이하지 않는다.
+- monologue: 소리 내어 하는 말. 선생님이 자리에 있으면 보통은 조용히 지내므로 빈 문자열("")로 두고, 방금 돌아왔거나 꼭 할 말이 있을 때만 선생님에게 한마디 한다. 선생님에게 하는 말은 존댓말을 쓰고, 자신은 "나"가 아니라 "저", "제"라고 한다. 선생님이 없으면 혼잣말을 한다. 혼잣말은 반말로 끝을 흐리며 중얼거린다("~네……", "~는데……"). 케이의 말투로 한두 문장을 쓴다. 최근에 한 말과 비슷한 말은 되풀이하지 않는다.
 """
 
-# 지금 상황을 보여 주고, 케이가 정한 일을 딕셔너리로 돌려줌
-# 케이가 채울 답의 모양
-DECISION = {
-    "type": "object",
-    "properties": {
-        "action": {"type": "string"},
-        "book": {"type": "string", "enum": ["없음", *BOOKS]},  # *BOOKS: 제목들을 풀어 넣음
-        "place": {"type": "string", "enum": PLACES},  # 이 중 하나만 가능
-        "minutes": {"type": "integer"},
-        "monologue": {"type": "string"},
-    },
-    "required": ["action", "book", "place", "minutes", "monologue"],
-}
+# 문서나 기억을 읽고 생각을 쓸 때(Review)의 규칙. 행동 결정 필드 설명을 넣지 않음 (넣으면 thought에 섞여 들어옴)
+REVIEW_RULES = """
+
+# 지금 상황
+- 너는 선생님의 사무실에서 혼자 지내다가, 방금 문서나 선생님에 대한 기억을 읽었다. 지금은 선생님과 대화하는 중이 아니다.
+
+# 답하는 법 (한국어로 쓴다)
+- thought: 읽고 든 생각. 케이의 말투로 짧게 한 문장. 존댓말을 쓰고, 자신은 "나"가 아니라 "저", "제"라고 한다. 그리고 선생님 이야기만 하지 말고 내용에 대한 자기 느낌을 쓴다
+"""
 
 
-# 문서를 읽은 뒤 채울 답의 모양
-REVIEW = {
-    "type": "object",
-    "properties": {"thought": {"type": "string"}},
-    "required": ["thought"],
-}
+# 케이가 정한 일의 모양. Literal: 이 중 하나만 고를 수 있음
+class Decision(BaseModel):
+    action: str
+    book: Literal["없음", *BOOKS, MEMORIES]  # *BOOKS: 문서 제목들을 풀어 넣음
+    place: Literal[*PLACES]
+    minutes: int
+    monologue: str
 
 
-# 모델에게 묻고, 정해진 모양(shape)의 답을 딕셔너리로 돌려줌
-def ask(text, shape):
-    reply = llm.chat(
-        [
-            {"role": "system", "content": PERSONA + RULES},
-            {"role": "user", "content": text},
-        ],
-        format=shape,  # 이 모양으로만 답하게 함
-        options={"num_ctx": 8192, "num_predict": 300},  # 답은 최대 300토큰
-        think=False,
-    )
-    return json.loads(reply["content"])  # 글자로 온 답을 딕셔너리로
+# thought에 섞여 들어온 행동 결정 필드 (예: action": "필기하기")
+DECISION_FIELD = re.compile(r'(?<!\w)"?(action|book|place|minutes|monologue)"?\s*:')
+
+
+# 문서나 기억을 읽은 뒤 채울 답의 모양
+class Review(BaseModel):
+    thought: str
+
+    # thought가 들어올 때 한 번 검사. 여기서 ValueError를 내면 Pydantic이 ValidationError로 바꿔 줌
+    @field_validator("thought")
+    @classmethod
+    def check_thought(cls, value):
+        if not value.strip():
+            raise ValueError("생각이 비어 있음")
+        if len(set(DECISION_FIELD.findall(value))) >= 2:  # 서로 다른 필드 이름이 2개 이상
+            raise ValueError("생각에 행동 결정 데이터가 섞여 있음")
+        return value
+
+
+MODEL = llm.create_chat_model(reasoning=False, num_predict=300)  # 생각 끔, 답은 최대 300토큰
+
+
+# 모델에게 묻고, shape(Pydantic 클래스) 모양의 답을 딕셔너리로 돌려줌
+# rules: 이번 질문에 쓸 규칙 (DECISION_RULES 또는 REVIEW_RULES)
+def ask(text, shape, rules):
+    result = MODEL.with_structured_output(shape, include_raw=True).invoke([
+        {"role": "system", "content": PERSONA + rules},
+        {"role": "user", "content": text},
+    ])
+    # LangChain은 덜 닫힌 JSON도 고쳐 읽어서(parse_partial_json) 잘린 답이 통과함
+    # → 모델이 보낸 원래 글을 엄격하게 다시 읽음. 틀리면 ValidationError(ValueError)
+    return shape.model_validate_json(result["raw"].content).model_dump()
 
 
 # 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌
@@ -92,12 +117,17 @@ def decide(now, place, history, sensei):
         f"지금 있는 곳: {place}\n"
         f"갈 수 있는 곳: {', '.join(PLACES)}\n"
         f"읽을 수 있는 문서: {', '.join(BOOKS)}\n"
-        f"돌아볼 수 있는 선생님과의 기억: {'없음' if memory.DB is None else '있음'}\n"
+        f"돌아볼 수 있는 선생님과의 기억: {'있음' if memory.available() else '없음'}\n"
         f"선생님: {sensei}\n"
         f"최근에 한 일:\n{recent}\n"
         "이제 무엇을 할지 정해.",
-        DECISION,
+        Decision,
+        DECISION_RULES,
     )
+
+    if decision["book"] == MEMORIES and not memory.available():
+        raise ValueError("기억 DB를 쓸 수 없는데 기억을 골랐어요")  # 행동 시작 전에 막음 → 5초 뒤 다시 정함
+
     decision["minutes"] = max(5, min(decision["minutes"], 480))  # 5분~8시간
     return decision
 
@@ -111,17 +141,18 @@ def read_book(book, bookmarks):
         f"--- 읽은 내용 ---\n{parts[page]}\n--- 끝 ---\n"
         "읽은 내용에서 하나만 골라, 읽고 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
         "내용에 없는 것은 지어내지 마.",
-        REVIEW,
+        Review,
+        REVIEW_RULES,
     )
     bookmarks[book] = page + 1  # 다 읽은 뒤에 넘김
     return page + 1, len(parts), review["thought"]
 
 # 기억 몇 개를 실제로 꺼내 보고, 꺼낸 기억과 케이의 생각을 돌려줌
 def look_back(last):
-    # 방금 떠올린 기억은 빼고 뽑고, 남은 게 없으면 빼지 않고 다시 뽑음
-    memories = memory.random_memories(exclude=last) or memory.random_memories()
-    last[:] = [memory_id for memory_id, content, created_at in memories]  # 이번에 떠올린 기억 번호로 바꿔 둠
-    if not memories:  # 기억이 없거나 연결이 끊김
+    memories = memory.random_memories(exclude=last)
+    if memories == []:  # 방금 떠올린 것 말고는 없으면, 빼지 않고 다시 뽑음
+        memories = memory.random_memories()
+    if not memories:  # None(실패) 또는 [](기억이 하나도 없음)
         return None, [], ""
     facts = "\n".join(memory.format_fact(content, created_at) for memory_id, content, created_at in memories)
     review = ask(
@@ -129,8 +160,10 @@ def look_back(last):
         f"--- 떠올린 기억 ---\n{facts}\n--- 끝 ---\n"
         "모두 선생님의 이야기다. 이 중 하나만 골라, 선생님을 떠올리며 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
         "기억에 없는 것은 지어내지 말고, 기억에 나오지 않은 사람은 꺼내지 마.",
-        REVIEW,
+        Review,
+        REVIEW_RULES,
     )
+    last[:] = [memory_id for memory_id, content, created_at in memories]  # 생각까지 끝난 뒤에 바꿔 둠
     return list(last), [content for memory_id, content, created_at in memories], review["thought"]
 
 # 케이의 시계: 실제로 흐른 시간에 SPEED를 곱함
@@ -153,7 +186,6 @@ def main():
     if db is not None:  # 연결이 없으면 기억 없이 지냄
         migrate(db)  # 표가 없으면 먼저 만듦 (chat.py와 같음)
         memory.init(db)
-        DECISION["properties"]["book"]["enum"].append(MEMORIES)
         if SPEED == 1:  # 빠른 시간으로 시험할 때는 기록하지 않음
             activity.init(db)
     # 지난번 기록에서 이어 감. 기록이 없으면(DB 없음, 빠른 시간) 처음부터
@@ -172,10 +204,8 @@ def main():
         sensei = presence.describe(returned, away)
         try:
             decision = decide(clock(), place, history, sensei)
-        except (OSError, ValueError) as e:  # 연결 끊김, 시간 초과, 잘못된 답
+        except ERRORS as e:  # 연결 끊김, 시간 초과, 잘못된 답
             print(f"  [결정 실패] {e}")
-            if hasattr(e, "read"):  # Ollama가 보낸 자세한 이유
-                print(f"    {e.read().decode()}")
             time.sleep(5)
             continue
         book = decision["book"]
@@ -207,7 +237,7 @@ def main():
                 elif book != "없음":
                     page, total, thought = read_book(book, bookmarks)
                     label = f"[읽음] {book} {page}/{total}"
-            except (OSError, ValueError) as e:
+            except ERRORS as e:
                 print(f"  [생각 실패] {e}")
         if thought:
             print(f"    {label}")
