@@ -34,36 +34,25 @@ def describe(s):
     return text
 
 
-# 오늘부터 days일 동안의 일정을 날짜, 시각 순서로 돌려줌. 불러오지 못하면 None
+# start부터 end까지(end 날도 포함)의 일정을 날짜, 시각 순서로. 불러오지 못하면 None (일정이 없으면 [])
+def between(start, end):
+    if DB is None:
+        return None
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            "SELECT " + COLUMNS + " FROM schedules "
+            "WHERE deleted_at IS NULL AND day BETWEEN %s AND %s "
+            "ORDER BY day, start_time NULLS FIRST, id",  # 시각이 없는 일정을 그날 맨 앞에
+            (start, end),
+        ).fetchall()
+    except psycopg.OperationalError:
+        return None
+
+
+# 오늘부터 days일 동안의 일정 (프롬프트의 '다가오는 일정')
 def upcoming(days=7):
     today = timeutil.now().date()
-    if DB is None:
-        return None
-    try:
-        return DB.cursor(row_factory=dict_row).execute(
-            "SELECT " + COLUMNS + " FROM schedules "
-            "WHERE deleted_at IS NULL AND day >= %s AND day < %s "
-            "ORDER BY day, start_time NULLS FIRST, id",  # 시각이 없는 일정을 그날 맨 앞에
-            (today, today + timedelta(days=days)),
-        ).fetchall()
-    except psycopg.OperationalError:
-        return None
-
-
-# 그날의 일정을 돌려줌. 불러오지 못하면 None, 날짜 모양이 틀리면 ValueError
-def on_date(day):
-    d, _ = parse(day)
-    if DB is None:
-        return None
-    try:
-        return DB.cursor(row_factory=dict_row).execute(
-            "SELECT " + COLUMNS + " FROM schedules "
-            "WHERE deleted_at IS NULL AND day = %s "
-            "ORDER BY start_time NULLS FIRST, id",
-            (d,),
-        ).fetchall()
-    except psycopg.OperationalError:
-        return None
+    return between(today, today + timedelta(days=days - 1))
 
 
 # 일정을 저장하고 결과를 글로 돌려줌 (도구 결과). 지난 날짜는 저장하지 않음

@@ -88,17 +88,31 @@ def cancel_schedule(schedule_id: Annotated[int, "취소할 일정의 번호. 예
     return schedule.cancel(schedule_id)
 
 
+MAX_SCHEDULE_DAYS = 31  # find_schedules로 한 번에 찾을 수 있는 최대 날 수 (결과가 너무 길어지지 않게)
+
+
 @tool
-def find_schedules(date: Annotated[str, "찾을 날짜. 예: 2027-01-10"]) -> str:
-    """그날 선생님의 일정을 찾는다. '선생님의 다가오는 일정'(7일)에 없는 날을 물으면 쓴다."""
+def find_schedules(
+    start_date: Annotated[str, "찾기 시작할 날짜. 예: 2026-12-28"],
+    end_date: Annotated[str, "마지막 날짜(이 날도 포함). 하루만 찾으면 비워 둔다. 예: 2027-01-03"] = "",
+) -> str:
+    """기간 안의 선생님 일정을 한 번에 찾는다. '다음 주'처럼 여러 날을 물으면 하루씩 나눠 부르지 말고 시작일과 끝일로 한 번에 찾는다. '선생님의 다가오는 일정'(7일)에 없는 날을 물으면 쓴다."""
     try:
-        rows = schedule.on_date(date)
+        start, _ = schedule.parse(start_date)
+        end, _ = schedule.parse(end_date) if end_date else (start, None)
     except ValueError:
         return "오류: 날짜는 2026-12-21처럼 써야 함"
+    if end < start:
+        return "오류: 끝 날짜가 시작 날짜보다 앞임"
+    if (end - start).days + 1 > MAX_SCHEDULE_DAYS:
+        return f"오류: 한 번에 {MAX_SCHEDULE_DAYS}일까지만 찾을 수 있음. 기간을 나눠서 찾아야 함"
+
+    rows = schedule.between(start, end)
     if rows is None:
-        return "일정을 불러오지 못함. 그날 일정이 있는지 없는지 모름"
+        return "일정을 불러오지 못함. 그 기간에 일정이 있는지 없는지 모름"
+    period = f"{start}" if start == end else f"{start} ~ {end}"
     if not rows:
-        return f"{date}: 저장된 일정 없음"
+        return f"{period}: 저장된 일정 없음"
     return "\n".join(schedule.describe(s) for s in rows)
 
 
