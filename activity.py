@@ -12,14 +12,14 @@ def init(db):
     DB = db
 
 # 시작한 일을 "하는 중"으로 기록하고 그 번호를 돌려줌 (저장 못 하면 None)
-def start(started_at, place, action, said, book):
+def start(started_at, place, action, said, book, document_id=None, revision=None):
     if DB is None:
         return None
     try:
         return DB.execute(
-            "INSERT INTO activities (started_at, place, action, said, book) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
-            (started_at, place, action, said or None, book),
+            "INSERT INTO activities (started_at, place, action, said, book, document_id, revision) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+            (started_at, place, action, said or None, book, document_id, revision),
         ).fetchone()[0] # 튜플의 첫 번째 값(id)을 받음
     except psycopg.OperationalError:
         return None
@@ -93,19 +93,20 @@ def on_date(day, n=40):
     return rows[::-1]
 
 
-# 문서마다 다음에 읽을 부분: 끝까지 읽은 마지막 부분 번호
+# 문서마다 마지막으로 끝까지 읽은 부분 → {document_id: (revision, page)}
+# life는 지금 문서의 revision과 같을 때만 이어 읽고, 다르면 처음부터 (page는 1부터)
 def bookmarks():
     if DB is None:
         return {}
     try:
         rows = DB.execute(
-            "SELECT DISTINCT ON (book) book, page FROM activities "
-            "WHERE status = 'done' AND page IS NOT NULL "
-            "ORDER BY book, id DESC"
+            "SELECT DISTINCT ON (document_id) document_id, revision, page FROM activities "
+            "WHERE status = 'done' AND page IS NOT NULL AND document_id IS NOT NULL "
+            "ORDER BY document_id, id DESC"
         ).fetchall()
     except psycopg.OperationalError:
         return {}
-    return dict(rows)
+    return {document_id: (revision, page) for document_id, revision, page in rows}
 
 
 # 가장 최근에 떠올린 기억 번호들

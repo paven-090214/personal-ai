@@ -100,3 +100,43 @@ def search(query_vector, k=3):
     except psycopg.OperationalError:
         print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
         return None
+
+
+# life가 읽을 수 있는 문서: 숨기지 않았고 조각이 있는 것 (경로 순). 실패하면 None (없으면 [])
+def readable():
+    if DB is None:
+        return None
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            """
+            SELECT d.id, d.path, d.title, d.revision, count(*) AS parts
+            FROM documents d
+            JOIN doc_chunks c ON c.document_id = d.id
+            WHERE d.deleted_at IS NULL
+            GROUP BY d.id
+            ORDER BY d.path
+            """
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
+
+
+# 문서의 조각 하나 {location, content}. chunk_index는 0부터
+# 그사이 문서가 바뀌었거나(revision), 숨겼거나, 그 번호가 없거나, 실패하면 None → 읽지 않고 넘어감
+def read_chunk(document_id, revision, chunk_index):
+    if DB is None:
+        return None
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            """
+            SELECT c.location, c.content
+            FROM doc_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE d.id = %s AND d.revision = %s AND d.deleted_at IS NULL AND c.chunk_index = %s
+            """,
+            (document_id, revision, chunk_index),
+        ).fetchone()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None

@@ -6,6 +6,7 @@ import presence
 import llm
 import memory
 import activity
+import documents
 
 from typing import Literal
 from pydantic import BaseModel, field_validator
@@ -14,7 +15,6 @@ from database import connect
 from datetime import timedelta
 import timeutil
 from pathlib import Path
-from chunking import chunk_by_heading, merge_short
 
 BASE = Path(__file__).parent
 PERSONA = (BASE / "docs" / "persona.md").read_text(encoding="utf-8")
@@ -23,12 +23,6 @@ PLACES = ["책상", "책장", "창가", "화이트보드", "소파"]
 SPEED = 1
 START = timeutil.now()  # 한국 시간대를 붙인 시각
 
-# 케이가 읽을 수 있는 문서: 제목 -> (파일, 자를 제목)
-BOOKS = {
-    "프로젝트 소개": ("README.md", "### "),
-    "선생님의 학습 계획": ("docs/ROADMAP.md", "## "),
-    "달빛 우체국 기획서": ("docs/game_plan.md", "## "),
-}
 
 MEMORIES = "선생님과의 기억"  # book에서 이걸 고르면 문서 대신 기억을 돌아봄
 
@@ -67,12 +61,15 @@ REVIEW_RULES = """
 
 
 # 케이가 정한 일의 모양. Literal: 이 중 하나만 고를 수 있음
-class Decision(BaseModel):
-    action: str
-    book: Literal["없음", *BOOKS, MEMORIES]  # *BOOKS: 문서 제목들을 풀어 넣음
-    place: Literal[*PLACES]
-    minutes: int
-    monologue: str
+# 읽을 수 있는 문서는 그때그때 달라서(ingest, 숨김), 결정할 때마다 그 이름들로 만듦
+def decision_shape(book_names):
+    class Decision(BaseModel):
+        action: str
+        book: Literal["없음", *book_names, MEMORIES]  # *book_names: 문서 이름(경로)들을 풀어 넣음
+        place: Literal[*PLACES]
+        minutes: int
+        monologue: str
+    return Decision
 
 
 # thought에 섞여 들어온 행동 결정 필드 (예: action": "필기하기")
@@ -109,19 +106,19 @@ def ask(text, shape, rules):
     return shape.model_validate_json(result["raw"].content).model_dump()
 
 
-# 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌
-def decide(now, place, history, sensei):
+# 지금 상황을 보여 주고, 케이가 정한 일을 돌려줌. books: {이름(경로): 문서}
+def decide(now, place, history, sensei, books):
     recent = "\n".join(activity.describe(a) for a in history[-10:]) or "(아직 없음)"  # 최근 10개만
     decision = ask(
         f"지금 시각: {timeutil.to_text(now)}\n"
         f"지금 있는 곳: {place}\n"
         f"갈 수 있는 곳: {', '.join(PLACES)}\n"
-        f"읽을 수 있는 문서: {', '.join(BOOKS)}\n"
+        f"읽을 수 있는 문서: {', '.join(books) or '없음'}\n"
         f"돌아볼 수 있는 선생님과의 기억: {'있음' if memory.available() else '없음'}\n"
         f"선생님: {sensei}\n"
         f"최근에 한 일:\n{recent}\n"
         "이제 무엇을 할지 정해.",
-        Decision,
+        decision_shape(books),
         DECISION_RULES,
     )
 
@@ -131,21 +128,29 @@ def decide(now, place, history, sensei):
     decision["minutes"] = max(5, min(decision["minutes"], 480))  # 5분~8시간
     return decision
 
-# 문서를 한 부분만 실제로 읽고, 케이의 생각을 돌려줌. bookmarks는 책갈피
-def read_book(book, bookmarks):
-    file, heading = BOOKS[book]
-    parts = merge_short(chunk_by_heading((BASE / file).read_text(encoding="utf-8"), heading))
-    page = bookmarks.get(book, 0) % len(parts)  # 끝까지 읽었으면 처음부터
+# 문서를 한 부분만 실제로 읽고, (읽은 부분 번호, 케이의 생각)을 돌려줌. doc: 결정할 때 고른 문서, bookmarks: 책갈피
+# 그사이 문서가 바뀌었거나 숨겨졌으면 읽지 않음 → (None, "") (책갈피 그대로)
+def read_book(doc, bookmarks):
+    revision, page = bookmarks.get(doc["id"], (None, 0))  # page: 마지막으로 읽은 부분 (1부터)
+    if revision != doc["revision"]:  # 처음 읽거나, 문서가 바뀌었으면 처음부터
+        page = 0
+    index = page % doc["parts"]  # 다음에 읽을 조각 번호 (0부터). 끝까지 읽었으면 처음으로
+    chunk = documents.read_chunk(doc["id"], doc["revision"], index)
+    if chunk is None:
+        print("  [읽기 건너뜀] 문서가 바뀌었거나 숨겨졌거나 DB를 읽지 못했어요")
+        return None, ""
     review = ask(
-        f"너는 방금 '{book}'의 {page + 1}/{len(parts)} 부분을 읽었다.\n"
-        f"--- 읽은 내용 ---\n{parts[page]}\n--- 끝 ---\n"
+        "너는 방금 책장에서 문서 한 부분을 읽었다.\n"
+        f"문서: {doc['title']} ({doc['path']})\n"
+        f"위치: {chunk['location'] or '처음'} ({index + 1}/{doc['parts']} 부분)\n"
+        f"--- 읽은 내용 ---\n{chunk['content']}\n--- 끝 ---\n"
         "읽은 내용에서 하나만 골라, 읽고 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
         "내용에 없는 것은 지어내지 마.",
         Review,
         REVIEW_RULES,
     )
-    bookmarks[book] = page + 1  # 다 읽은 뒤에 넘김
-    return page + 1, len(parts), review["thought"]
+    bookmarks[doc["id"]] = (doc["revision"], index + 1)  # 다 읽은 뒤에 넘김
+    return index + 1, review["thought"]
 
 # 기억 몇 개를 실제로 꺼내 보고, 꺼낸 기억과 케이의 생각을 돌려줌
 def look_back(last):
@@ -186,6 +191,7 @@ def main():
     if db is not None:  # 연결이 없으면 기억 없이 지냄
         migrate(db)  # 표가 없으면 먼저 만듦 (chat.py와 같음)
         memory.init(db)
+        documents.init(db)  # 문서는 빠른 시간 시험에서도 읽음 (기록만 안 남김)
         if SPEED == 1:  # 빠른 시간으로 시험할 때는 기록하지 않음
             activity.init(db)
     # 지난번 기록에서 이어 감. 기록이 없으면(DB 없음, 빠른 시간) 처음부터
@@ -202,14 +208,16 @@ def main():
         returned = was_away and not away
         was_away = away
         sensei = presence.describe(returned, away)
+        books = {doc["path"]: doc for doc in documents.readable() or []}  # 결정할 때마다 새로. 실패(None)면 문서 없이
         try:
-            decision = decide(clock(), place, history, sensei)
+            decision = decide(clock(), place, history, sensei, books)
         except ERRORS as e:  # 연결 끊김, 시간 초과, 잘못된 답
             print(f"  [결정 실패] {e}")
             time.sleep(5)
             continue
         book = decision["book"]
-        if book in BOOKS:  # 문서는 책장에서만 읽음
+        doc = books.get(book)  # 문서를 골랐으면 그 문서, 아니면 None ("없음", 기억)
+        if doc:  # 문서는 책장에서만 읽음
             decision["place"] = "책장"
 
         # 1. 시작: 출력하고 "하는 중"으로 기록
@@ -220,7 +228,8 @@ def main():
         if said:  # 빈 말이면 조용히 있는 것
             print(f'    "{said}"')
         place = decision["place"]
-        activity_id = activity.start(start, place, decision["action"], said, book if book in BOOKS else None)
+        activity_id = activity.start(start, place, decision["action"], said, book if doc else None,
+                                     doc["id"] if doc else None, doc["revision"] if doc else None)
 
         # 2. 하는 동안 기다림
         was_away = wait_until(end, was_away)
@@ -234,9 +243,9 @@ def main():
                 if book == MEMORIES:
                     memory_ids, facts, thought = look_back(last_memories)
                     label = f"[기억] {' / '.join(facts)}"
-                elif book != "없음":
-                    page, total, thought = read_book(book, bookmarks)
-                    label = f"[읽음] {book} {page}/{total}"
+                elif doc:
+                    page, thought = read_book(doc, bookmarks)
+                    label = f"[읽음] {book} {page}/{doc['parts']}"
             except ERRORS as e:
                 print(f"  [생각 실패] {e}")
         if thought:
@@ -248,7 +257,7 @@ def main():
         activity.finish(activity_id, min(now, end), status, page, memory_ids, thought)
         history.append({
             "started_at": start, "ended_at": min(now, end), "place": place,
-            "action": decision["action"], "said": said, "book": book if book in BOOKS else None,
+            "action": decision["action"], "said": said, "book": book if doc else None,
             "page": page, "thought": thought, "status": status, "facts": facts,
         })
         del history[:-10]  # 최근 10개만 남김 (전부는 DB에 있음)
