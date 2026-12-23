@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 
 import psycopg
-from dotenv import load_dotenv
 
 import documents
 import readers
@@ -12,14 +11,7 @@ from database import connect
 from embedding import embed_document
 from migrate import migrate
 
-BASE = Path(__file__).resolve().parent  # 프로젝트 폴더 (Windows, 홈서버, Docker 어디서든 이 파일 기준)
 INDEX_VERSION = 1  # 처리 방식 버전. 읽개, 자르는 법, 임베딩 모델이나 모양을 바꾸면 올림 → 모든 문서를 다시 처리
-
-
-# library 폴더 위치: .env의 LIBRARY_DIR, 없거나 비어 있으면 프로젝트 폴더 안 library
-def library_dir():
-    load_dotenv(BASE / ".env")  # connect()가 불렀는지와 상관없이 여기서 직접 불러 둠
-    return Path(os.getenv("LIBRARY_DIR") or BASE / "library")
 
 
 # library를 훑어 읽을 수 있는 파일을 모음 → ({상대 경로: 실제 경로}, 훑다가 난 오류 목록)
@@ -34,12 +26,6 @@ def scan(library):
     return files, errors
 
 
-# 임베딩할 글: 출처를 앞에 붙임 (DB content에는 본문만)
-def embed_text(title, place, text):
-    source = f"{title} > {place}" if place else title  # 제목 앞 글이면 문서 제목만
-    return f"[{source}] {text}"
-
-
 # 파일 하나를 처리하고 결과를 글로 돌려줌. old: DB에 있던 같은 경로의 문서 (없으면 None)
 def ingest_one(rel, path, old):
     file_hash = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -52,7 +38,7 @@ def ingest_one(rel, path, old):
     chunks = chunk_by_length(readers.read(path))
     if not chunks:  # 빈 문서: 새 것은 넣지 않고, 있던 것은 옛 조각 유지
         return "빈 문서라 넣지 않음" if old is None else "빈 문서라 옛 조각 유지"
-    vectors = [embed_document(embed_text(path.stem, place, text)) for place, text in chunks]
+    vectors = [embed_document(documents.format_chunk(path.stem, place, text)) for place, text in chunks]
     documents.save(rel, path.stem, file_hash, INDEX_VERSION, chunks, vectors, old)
     return "새로 넣음" if old is None else "다시 처리"
 
@@ -79,7 +65,7 @@ def main():
     migrate(db)
     documents.init(db)
 
-    library = library_dir()
+    library = documents.library_dir()
     files, errors = scan(library)  # 처리 전에 다 훑음 = 발견한 파일 목록 (GPT의 seen_paths)
     saved = documents.all_documents()
     print(f"library: {library} (파일 {len(files)}개)")

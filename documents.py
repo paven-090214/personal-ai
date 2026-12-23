@@ -1,4 +1,12 @@
+import os
+from pathlib import Path
+
+import psycopg
+from dotenv import load_dotenv
 from psycopg.rows import dict_row
+
+BASE = Path(__file__).resolve().parent  # 프로젝트 폴더
+DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
 
 DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
 
@@ -6,6 +14,19 @@ DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
 def init(db):
     global DB
     DB = db
+
+
+# library 폴더 위치: .env의 LIBRARY_DIR, 없거나 비어 있으면 프로젝트 폴더 안 library
+# ingest는 여기를 훑고, search_files는 여기를 뺌
+def library_dir():
+    load_dotenv(BASE / ".env")  # connect()가 불렀는지와 상관없이 여기서 직접 불러 둠
+    return Path(os.getenv("LIBRARY_DIR") or BASE / "library")
+
+
+# 조각을 글로: [제목 > 위치] 본문. 임베딩할 때(ingest)와 모델에게 보여 줄 때(docs_search) 같은 모양
+def format_chunk(title, location, content):
+    source = f"{title} > {location}" if location else title  # 제목 앞 글이면 문서 제목만
+    return f"[{source}] {content}"
 
 
 # 모든 문서 (숨긴 것도). ingest가 폴더와 비교할 때 씀: {경로: 문서}
@@ -57,3 +78,27 @@ def hide(document_ids):
         "UPDATE documents SET deleted_at = now() WHERE id = ANY(%s) AND deleted_at IS NULL",
         (list(document_ids),),
     )
+
+
+# 질문과 비슷한 조각 k개 (숨긴 문서는 뺌), 점수 높은 순. 실패하면 None (조각이 없으면 [])
+# 점수 = 1 - 코사인 거리(<=>) = 코사인 유사도. 기준 점수로 거르는 건 docs_search가 함
+def search(query_vector, k=3):
+    if DB is None:
+        return None
+    q = str(query_vector)  # DB에 넘기려고 문자열로
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            """
+            SELECT 1 - (c.embedding <=> %(q)s::vector) AS score,
+                   d.id AS document_id, d.path, d.title, c.chunk_index, c.location, c.content
+            FROM doc_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE d.deleted_at IS NULL
+            ORDER BY c.embedding <=> %(q)s::vector
+            LIMIT %(k)s
+            """,
+            {"q": q, "k": k},
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
