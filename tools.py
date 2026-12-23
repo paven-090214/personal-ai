@@ -7,6 +7,7 @@ import docs_search
 import memory
 import schedule
 import timeutil
+from embedding import embed_query
 
 # 케이가 대화에서 쓸 수 있는 도구 모음
 # @tool: 함수 설명(""" """)과 인자 설명(Annotated)을 읽어 모델에게 보여 줄 설명서를 자동으로 만듦
@@ -33,6 +34,13 @@ def calculate(expression: Annotated[str, "예: 12 * (3 + 4)"]) -> str:
 def remember(fact: Annotated[str, "예: 선생님의 생일은 2월14일이다."]) -> str:
     """선생님에 대해 오래 기억할 정보를 저장한다."""
     return memory.remember(fact)
+
+
+@tool
+def search_documents(query: Annotated[str, "찾을 내용을 짧은 말로. 예: 달빛 우체국 등장인물"]) -> str:
+    """선생님의 문서(로드맵, 기획서 같은 책장 자료)에서 뜻이 비슷한 부분을 찾는다. '선생님의 프로젝트 자료'에 이미 답이 있으면 쓰지 않는다. 답이 없을 때만 질문과 다른 말로 바꿔서 쓴다."""
+    results, db_ok = docs_search.search_docs(embed_query(query))
+    return docs_search.docs_text(results, db_ok)
 
 
 @tool
@@ -117,5 +125,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_files, forget, restore,
+ALL = [get_time, calculate, remember, search_documents, search_files, forget, restore,
        recall_activities, add_schedule, cancel_schedule, find_schedules]
