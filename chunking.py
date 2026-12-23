@@ -1,4 +1,4 @@
-import re
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 def chunk_by_heading(text, heading="### "): # 마크다운 제목 ### 뒤에 반드시 한 칸을 띄움
     chunks = []
@@ -24,50 +24,26 @@ def merge_short(parts, min_len=60):
     return merged
 
 
-# 길게 쪼갤 때 자를 곳: 큰 단위부터 (자르는 규칙, 다시 이을 때 넣을 글자)
-SPLITTERS = [
-    (r"\n\s*\n", "\n\n"),         # 문단 (빈 줄)
-    (r"\n", "\n"),                # 줄 (목록 한 줄 한 줄)
-    (r"(?<=[.!?])\s+", " "),      # 문장 (. ! ? 뒤의 띄어쓰기)
-]
+# 길게 쪼갤 때 자를 곳: 큰 단위부터 (문단 → 줄 → 문장 끝 → 띄어쓰기 → 글자). 정규식이라 is_separator_regex=True
+# keep_separator="end": 구분자를 앞 조각 끝에 붙임
+#   (False면 조각을 이을 때 정규식 글자가 본문에 들어가고, True면 다음 조각 앞에 붙어 딱 800자 문단이 799+1로 잘림)
+# strip_whitespace=False: 코드 블록 중간에서 잘릴 때 다음 조각 첫 줄 들여쓰기를 지우지 않게 (끝 빈 줄은 아래에서 rstrip)
+SPLITTER = RecursiveCharacterTextSplitter(
+    chunk_size=800,     # 글자 수 (토큰 아님)
+    chunk_overlap=0,    # 기본값이 200이라 꼭 0 (조각끼리 겹치지 않게)
+    separators=[r"\n\s*\n", r"\n", r"(?<=[.!?])\s+", " ", ""],
+    is_separator_regex=True,
+    keep_separator="end",
+    strip_whitespace=False,
+)
 
 
-# [(위치, 글), ...]을 받아 size 글자 이하의 [(위치, 조각), ...]으로 자름
+# [(위치, 글), ...]을 받아 800자 이하의 [(위치, 조각), ...]으로 자름
 # 위치가 다른 부분끼리는 합치지 않음 (출처가 섞이지 않게)
-def chunk_by_length(sections, size=800):
+def chunk_by_length(sections):
     chunks = []
     for place, text in sections:
-        for piece in split_text(text, size):
-            chunks.append((place, piece))
+        for piece in SPLITTER.split_text(text):
+            if piece.strip():  # 공백뿐인 조각은 버림
+                chunks.append((place, piece.rstrip()))  # 끝에 붙은 빈 줄만 지움 (앞 들여쓰기는 그대로)
     return chunks
-
-
-# 글 하나를 size 이하 조각들로 자름. level: 지금 쓰는 SPLITTERS 번호
-def split_text(text, size, level=0):
-    if len(text) <= size:  # 이미 짧으면 그대로
-        return [text]
-    if level == len(SPLITTERS):  # 더 자를 곳이 없으면 글자 수로 고르게 자름 (801 → 401, 400)
-        step = -(-len(text) // -(-len(text) // size))
-        return [text[i:i + step] for i in range(0, len(text), step)]
-
-    pattern, joiner = SPLITTERS[level]
-    pieces = []
-    current = ""  # 지금 채우고 있는 조각
-    for part in re.split(pattern, text):
-        if not part.strip():  # 빈 조각은 버림
-            continue
-        if len(part) > size:  # 이 단위 하나가 너무 길면 더 작은 단위로
-            if current:
-                pieces.append(current)
-                current = ""
-            pieces.extend(split_text(part, size, level + 1))
-        elif not current:  # 새 조각의 첫 부분
-            current = part
-        elif len(current) + len(joiner) + len(part) <= size:  # 이어 붙여도 size 이하면 붙임
-            current += joiner + part
-        else:  # 넘치면 지금 조각을 끝내고 새로 시작
-            pieces.append(current)
-            current = part
-    if current:  # 마지막 조각
-        pieces.append(current)
-    return pieces
