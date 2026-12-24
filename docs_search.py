@@ -13,6 +13,7 @@ BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
 SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_files가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
+README_KEYWORDS = build_keyword_index([])  # init()이 채움. 책장을 못 읽을 때 쓰는 README만의 키워드 색인
 KEYWORD_INDEX = build_keyword_index([])  # init()이 채움
 SHELF_FINGERPRINT = None  # KEYWORD_INDEX를 만들 때의 책장 지문
 CANDIDATES = 50  # 합치기 전에 검색마다 가져올 조각 수
@@ -24,12 +25,13 @@ ENGLISH = re.compile(r"[a-z_][a-z0-9_]+")  # 두 글자 이상 영어 낱말 (kp
 # 시작할 때 README를 임베딩하고, README와 책장 조각으로 키워드 색인을 만듦
 # 책장 조각을 DB에서 읽으므로 documents.init(db) 다음에 불러야 함
 def init():
-    global README_INDEX, KEYWORD_INDEX, SHELF_FINGERPRINT
+    global README_INDEX, README_KEYWORDS, KEYWORD_INDEX, SHELF_FINGERPRINT
     chunks = [{"document_id": None, "revision": None, "chunk_index": i,
                "path": README, "location": place, "content": text}
               for i, (place, text) in enumerate(chunk_by_length(readers.read(BASE / README)))]
     README_INDEX = [(chunk, embed_document(documents.chunk_text(chunk))) for chunk in chunks]
-    KEYWORD_INDEX, SHELF_FINGERPRINT = build_keyword_index(chunks), None  # 책장을 못 읽어도 README는 찾게
+    README_KEYWORDS = build_keyword_index(chunks)
+    KEYWORD_INDEX, SHELF_FINGERPRINT = README_KEYWORDS, None  # 책장을 읽기 전에는 README만
     refresh_keyword_index()
 
 
@@ -74,18 +76,20 @@ def filter_related(query, merged, vector_results):
 
 
 # README와 책장 문서에서 관계있는 조각 k개 → ([(합친 점수, 조각)], 책장 검색 성공 여부)
-# 벡터와 키워드로 따로 찾아 등수로 합침. 책장 DB가 실패해도 찾은 것은 돌려줌
+# 벡터와 키워드로 따로 찾아 등수로 합침. 책장이나 색인용 조각을 못 읽으면 README에서만 찾음
 def search_docs(query, query_vector, k=3):
     vector_results = top_k_search(query_vector, README_INDEX, k=CANDIDATES, threshold=None)
     rows, fingerprint = documents.search(query_vector, k=CANDIDATES)
+    if rows is not None and fingerprint != SHELF_FINGERPRINT:  # 책장이 바뀜 (추가, 수정, 숨김, 복원)
+        if not refresh_keyword_index():
+            rows = None  # 색인이 옛것이라 새 조각과 섞이지 않게, 책장을 못 읽은 것으로 봄
     if rows is not None:
-        if fingerprint != SHELF_FINGERPRINT:  # 책장이 바뀜 (추가, 수정, 숨김, 복원)
-            refresh_keyword_index()
         vector_results += [(row.pop("score"), row) for row in rows]
     vector_results.sort(key=lambda result: result[0], reverse=True)  # README와 책장을 점수 높은 순으로
     vector_results = vector_results[:CANDIDATES]
 
-    keyword_results = search_keywords(query, KEYWORD_INDEX, k=CANDIDATES)
+    keyword_index = README_KEYWORDS if rows is None else KEYWORD_INDEX
+    keyword_results = search_keywords(query, keyword_index, k=CANDIDATES)
     merged = merge_by_rank(vector_results, keyword_results)
     return filter_related(query, merged, vector_results)[:k], rows is not None
 
