@@ -138,3 +138,16 @@ class TikaParser(HTMLParser):
 
 # 따로 읽을 확장자. 여기 없는 종류는 모두 read_tika가 읽음
 READERS = {".md": read_md}
+
+
+# Tika가 있어야 읽는 파일인지 (따로 읽을 확장자가 아니면 모두 Tika)
+def needs_tika(path):
+    return Path(path).suffix.lower() not in READERS
+
+
+# Tika 서버가 지금 대답하는지. 5초 안에 답이 없으면 꺼진 것으로 봄
+def tika_alive():
+    try:
+        return requests.get(f"{TIKA_URL}/version", timeout=5).ok
+    except requests.RequestException:
+        return False

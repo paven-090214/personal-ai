@@ -21,9 +21,9 @@ def library_dir():
     return Path(os.getenv("LIBRARY_DIR") or BASE / "library")
 
 
-# 조각을 글로: [제목 > 위치] 본문. 임베딩할 때(ingest)와 모델에게 보여 줄 때(docs_search) 같은 모양
-def format_chunk(title, location, content):
-    source = f"{title} > {location}" if location else title  # 제목 앞 글이면 문서 제목만
+# 조각을 글로: [경로 > 위치] 본문. 임베딩할 때(ingest)와 모델에게 보여 줄 때(docs_search) 같은 모양
+def format_chunk(path, location, content):
+    source = f"{path} > {location}" if location else path  # 위치가 없으면 경로만
     return f"[{source}] {content}"
 
 

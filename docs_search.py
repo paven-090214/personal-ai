@@ -27,7 +27,7 @@ def search_docs(query_vector, k=3):
     results = top_k_search(query_vector, README_INDEX, k=k, threshold=THRESHOLD)
     rows = documents.search(query_vector, k=k)
     if rows is not None:
-        results += [(row["score"], documents.format_chunk(row["title"], row["location"], row["content"]))
+        results += [(row["score"], documents.format_chunk(row["path"], row["location"], row["content"]))
                     for row in rows if row["score"] >= THRESHOLD]
     results.sort(key=lambda result: result[0], reverse=True)  # 점수 높은 순으로 합침
     return results[:k], rows is not None
