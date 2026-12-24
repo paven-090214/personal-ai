@@ -1,0 +1,256 @@
+import os
+import threading
+import time
+import unicodedata
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+import readers
+import timeutil
+from chunking import chunk_by_length
+
+# 이 기기의 모든 드라이브에서 파일을 찾음. 읽기만 하고, 모델과 도구는 모름 (글로 바꾸는 건 tools.py가 함)
+# 나중에 기기마다 도우미 서버로 띄울 수 있게, 파일은 (기기 번호, 전체 경로)로 구별함
+load_dotenv(Path(__file__).resolve().parent / ".env")
+DEVICE_ID = os.getenv("DEVICE_ID") or "main"  # 기기의 번호. 한번 정하면 바꾸지 않음
+BLOCK = [item.strip() for item in (os.getenv("FILE_BLOCK") or "").split(";") if item.strip()]  # 뺄 곳: 이름이나 전체 경로
+
+# 찾고 읽을 수 있는 종류. 여기 없으면 목록에 안 들어감 (.env, 열쇠 파일, 그림이 저절로 빠짐)
+KINDS = {
+    ".md", ".txt", ".pdf", ".hwp", ".hwpx", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv", ".html",
+    ".py", ".c", ".h", ".cpp", ".java", ".kt", ".js", ".ts", ".css", ".sql", ".ipynb",
+}
+# 프로그램이 쓰는 폴더. 막는 게 아니라 찾는 데 방해돼서 건너뜀 (appdata에는 브라우저 자료도 있음)
+SKIP_DIRS = {"appdata", "node_modules", "__pycache__", "site-packages", "$recycle.bin"}
+SKIP_TOP = {"windows", "program files", "program files (x86)", "programdata", "system volume information",
+            "recovery", "proc", "sys", "dev"}  # 드라이브 바로 아래에 있을 때만 건너뜀
+PYTHON_ENV = {"pyvenv.cfg", "conda-meta"}  # 이것이 있는 폴더는 파이썬 설치 폴더 (.venv, anaconda3)
+
+REFRESH_SECONDS = 600  # 목록을 새로 만드는 간격
+RETRY_SECONDS = 60     # 못 찾았을 때 다시 훑기는 이 시간에 한 번만
+WAIT_SECONDS = 5       # 다시 훑을 때 기다려 주는 시간
+READ_CHARS = 3000      # 한 번에 읽어 줄 글자 수
+MAX_MB = 100           # 이보다 큰 파일은 읽지 않음 (홈서버 Tika와 메모리 보호)
+LISTS = {}         # {드라이브: {"files": 파일들, "missed": 못 연 곳 수, "at": 다 훑은 시각, "seconds": 걸린 시간}}
+BUSY = set()       # 지금 훑고 있는 드라이브
+LAST_REFRESH = 0   # 마지막으로 훑기를 시작한 시각
+LOCK = threading.Lock()  # 위 셋을 보거나 바꾸는 짧은 순간에만 잠금 (훑는 동안에는 잠그지 않음)
+
+
+# 견주기 좋게: 소문자로, 빈칸 없이. NFC: 맥에서 온 파일은 한글이 ㄱㅏ처럼 풀려 있어서 합침
+def simplify(text):
+    return "".join(unicodedata.normalize("NFC", text).lower().split())
+
+
+# .env의 FILE_BLOCK에 적은 곳인지. \나 /가 있으면 전체 경로로, 없으면 이름으로 견줌
+def is_blocked(path):
+    name, full = simplify(os.path.basename(path)), os.path.normcase(path)
+    for item in BLOCK:
+        if "\\" in item or "/" in item:
+            if full == os.path.normcase(os.path.normpath(item)):
+                return True
+        elif name == simplify(item):
+            return True
+    return False
+
+
+# 지금 이 기기에 있는 드라이브 (뺀 것 말고). 윈도우는 ["C:\\", "D:\\"], 리눅스는 ["/"]
+def drives():
+    found = os.listdrives() if os.name == "nt" else ["/"]
+    return [drive for drive in found if not is_blocked(drive)]
+
+
+# 들어가서 훑을 폴더인지
+def can_enter(path, top):
+    name = os.path.basename(path).lower()
+    return not (name.startswith(".") or name in SKIP_DIRS or (top and name in SKIP_TOP) or is_blocked(path))
+
+
+# 목록에 넣을 파일인지
+def can_list(path):
+    name = os.path.basename(path)
+    return (os.path.splitext(name)[1].lower() in KINDS
+            and not name.startswith(("~$", ".")) and not is_blocked(path))  # ~$: Office 임시 파일
+
+
+# 드라이브 하나를 훑어 읽을 수 있는 파일을 모음 → (파일들, 못 연 곳 수). 드라이브를 못 열면 OSError
+# 폴더나 파일 하나에 문제가 있으면 그것만 건너뜀
+def scan(drive):
+    files, missed, waiting = [], 0, [drive]
+    while waiting:
+        folder = waiting.pop()
+        try:
+            with os.scandir(folder) as found:
+                entries = list(found)
+        except OSError:
+            if folder == drive:
+                raise
+            missed += 1
+            continue
+        if PYTHON_ENV & {entry.name for entry in entries}:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_symlink() or entry.is_junction():
+                    continue  # 다른 곳으로 이어진 문. 뺀 폴더로 돌아 들어갈 수 있음
+                if entry.is_dir():
+                    if can_enter(entry.path, top=folder == drive):
+                        waiting.append(entry.path)
+                elif entry.is_file() and can_list(entry.path):
+                    info = entry.stat()
+                    files.append({"path": entry.path, "text": simplify(entry.path), "name": simplify(entry.name),
+                                  "modified": info.st_mtime, "size": info.st_size})
+            except OSError:  # 훑는 사이에 지워진 파일 등
+                missed += 1
+    return files, missed
+
+
+# 드라이브 하나의 목록을 새로 만듦. 다 훑은 뒤 한 번에 바꾸고, 실패하면 옛 목록을 그대로 둠
+def refresh(drive):
+    try:
+        start = time.perf_counter()
+        files, missed = scan(drive)
+        with LOCK:
+            LISTS[drive] = {"files": files, "missed": missed, "at": time.time(), "seconds": time.perf_counter() - start}
+    except OSError as error:
+        print(f"  [파일] {drive} 훑기 실패, 옛 목록 유지 ({error})")
+    finally:
+        with LOCK:
+            BUSY.discard(drive)
+
+
+# 드라이브마다 일꾼(스레드)을 따로 보내 훑기 시작. 아직 훑고 있는 드라이브에는 또 보내지 않음
+def refresh_all():
+    global LAST_REFRESH
+    now = drives()
+    with LOCK:
+        for gone in set(LISTS) - set(now):  # 뽑은 USB
+            del LISTS[gone]
+        todo = [drive for drive in now if drive not in BUSY]
+        BUSY.update(todo)
+        LAST_REFRESH = time.time()
+    for drive in todo:
+        threading.Thread(target=refresh, args=(drive,), daemon=True).start()  # daemon: 케이를 끄면 함께 꺼짐
+
+
+# 훑기가 모두 끝날 때까지 기다림. seconds가 지나면 그만 기다림 → 다 끝났는지
+def wait(seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with LOCK:
+            if not BUSY:
+                return True
+        time.sleep(0.05)
+    return False
+
+
+# 케이를 켤 때 한 번 부름: 뒤에서 목록을 만들고 REFRESH_SECONDS마다 새로 만듦
+def start():
+    lost = [item for item in BLOCK if ("\\" in item or "/" in item) and not os.path.exists(item)]
+    if lost:
+        print(f"  [파일] FILE_BLOCK에 적은 곳이 없음 (옮겼다면 지금은 안 빠짐): {', '.join(lost)}")
+
+    def loop():
+        while True:
+            refresh_all()  # 끝나기를 기다리지 않음: 느린 드라이브가 있어도 나머지는 제때 새로 만듦
+            time.sleep(REFRESH_SECONDS)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+# 지금 있는 목록에서 조건에 맞는 파일을 모두 찾음. 파일 이름에 낱말이 많은 것 먼저, 그다음 최근에 고친 순
+def match(query, kinds, start, end):
+    words = [simplify(word) for word in query.split()]
+    after = datetime.combine(start, datetime.min.time(), timeutil.KST).timestamp() if start else 0
+    before = datetime.combine(end + timedelta(days=1), datetime.min.time(), timeutil.KST).timestamp() if end else float("inf")
+    with LOCK:
+        lists = [one["files"] for one in LISTS.values()]  # 목록은 통째로만 바뀌므로, 꺼낸 뒤에는 잠그지 않아도 됨
+    found = [file for files in lists for file in files
+             if after <= file["modified"] < before
+             and (not kinds or os.path.splitext(file["path"])[1].lower() in kinds)
+             and all(word in file["text"] for word in words)]
+    found.sort(key=lambda file: (sum(word in file["name"] for word in words), file["modified"]), reverse=True)
+    return found
+
+
+# 이름으로 파일 찾기. 낱말이 폴더와 파일 이름에 모두 있는 것
+# kinds: {".pdf"}처럼 종류를 좁힘 / start, end: 고친 날짜 범위(date, 양 끝 포함)
+# → {"files": 앞의 limit개, "total": 찾은 수, "waiting": 아직 다 못 훑은 드라이브}
+def find(query="", kinds=None, start=None, end=None, limit=10):
+    began = time.perf_counter()
+    found = match(query, kinds, start, end)
+    if not found and time.time() - LAST_REFRESH > RETRY_SECONDS:  # 방금 생긴 파일일 수 있음
+        refresh_all()
+        wait(WAIT_SECONDS)
+        found = match(query, kinds, start, end)
+    now = drives()
+    with LOCK:
+        count = sum(len(one["files"]) for one in LISTS.values())
+        waiting = [drive for drive in now if drive not in LISTS or (not found and drive in BUSY)]
+    print(f"  [파일] {count}개 중 {len(found)}개 찾음 ({(time.perf_counter() - began) * 1000:.0f}ms)"
+          + (f", 아직 훑는 중: {', '.join(waiting)}" if waiting else ""))
+    files = [{"device_id": DEVICE_ID, "path": file["path"], "size": file["size"],
+              "modified": datetime.fromtimestamp(file["modified"], timeutil.KST)} for file in found[:limit]]
+    return {"files": files, "total": len(found), "waiting": waiting}
+
+
+# 읽어도 되는 곳인지: 파일과 모든 윗폴더를 훑을 때와 같은 규칙(can_list, can_enter)으로 검사
+def can_read(path):
+    drive = Path(path.anchor)
+    folders = [folder for folder in path.parents if folder != drive]
+    return (not is_blocked(drive) and can_list(path)
+            and all(can_enter(folder, top=folder.parent == drive) for folder in folders))
+
+
+# 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 읽으면 안 되는 파일이면 None
+def load(path):
+    given = Path(os.path.normpath(path))  # D:\ok\..\개인을 D:\개인으로 (..으로 돌아가는 것 막기)
+    if given.anchor.upper() not in drives() or not can_read(given):
+        return None
+    real = given.resolve(strict=True)  # 링크를 따라간 진짜 위치. 없는 파일이면 FileNotFoundError
+    if not can_read(real):
+        return None
+    if real.stat().st_size > MAX_MB * 1_000_000:
+        raise ValueError(f"{MAX_MB}MB보다 큰 파일")
+    return chunk_by_length(readers.read(real))
+
+
+# start번 조각부터 READ_CHARS까지 모음 → ([(위치, 글), ...], 다음 시작 번호). 끝까지 읽었으면 번호가 None
+def take(pieces, start):
+    parts, size, index = [], 0, start
+    while index < len(pieces) and size + len(pieces[index][1]) <= READ_CHARS:
+        place, text = pieces[index]
+        if parts and parts[-1][0] == place:  # 같은 쪽이면 이어 붙임
+            parts[-1] = (place, parts[-1][1] + "\n" + text)
+        else:
+            parts.append((place, text))
+        size += len(text)
+        index += 1
+    return parts, index if index < len(pieces) else None
+
+
+# 파일을 start번 조각부터 읽음 → {"status": 결과, ...}
+# ok: 읽음 (parts, next: 다음 시작 번호, total: 전체 조각 수) / end: 더 읽을 것이 없음 / empty: 글자가 없음 (스캔한 PDF 등)
+# missing: 파일이 없음 / blocked: 읽지 않기로 한 곳 / offline: Tika에 연결 안 됨 / failed: 그 밖의 실패 (reason)
+def read(path, start=0):
+    began = time.perf_counter()
+    try:
+        pieces = load(path)
+    except FileNotFoundError:
+        return {"status": "missing"}
+    except requests.ConnectionError:  # OSError의 한 종류라서 아래보다 먼저 있어야 함
+        return {"status": "offline"}
+    except (OSError, ValueError) as error:  # 권한 없음, 암호 걸린 문서, 시간 초과 등
+        return {"status": "failed", "reason": f"{type(error).__name__}: {error}"}
+    if pieces is None:
+        return {"status": "blocked"}
+    if not pieces:
+        return {"status": "empty"}
+    if start >= len(pieces):
+        return {"status": "end"}
+    parts, following = take(pieces, start)
+    print(f"  [파일] {os.path.basename(path)} {start}번부터 읽음 (전체 {len(pieces)}조각, {time.perf_counter() - began:.1f}초)")
+    return {"status": "ok", "parts": parts, "next": following, "total": len(pieces)}
