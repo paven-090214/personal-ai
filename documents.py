@@ -27,6 +27,16 @@ def format_chunk(path, location, content):
     return f"[{source}] {content}"
 
 
+# 조각 dict를 글로 (낱말 셀 때, 모델에게 보여 줄 때)
+def chunk_text(chunk):
+    return format_chunk(chunk["path"], chunk["location"], chunk["content"])
+
+
+# 같은 조각인지 구별하는 번호표. dict는 사전의 키로 못 써서 튜플로
+def chunk_key(chunk):
+    return chunk["document_id"], chunk["revision"], chunk["chunk_index"]
+
+
 # 모든 문서 (숨긴 것도). ingest가 폴더와 비교할 때 씀: {경로: 문서}
 def all_documents():
     rows = DB.cursor(row_factory=dict_row).execute(
@@ -88,7 +98,7 @@ def search(query_vector, k=3):
         return DB.cursor(row_factory=dict_row).execute(
             """
             SELECT 1 - (c.embedding <=> %(q)s::vector) AS score,
-                   d.id AS document_id, d.path, d.title, c.chunk_index, c.location, c.content
+                   d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id
             WHERE d.deleted_at IS NULL
@@ -108,9 +118,9 @@ def all_chunks():
     if DB is None:
         return None
     try:
-        rows = DB.execute(
+        return DB.cursor(row_factory=dict_row).execute(
             """
-            SELECT d.path, c.location, c.content
+            SELECT d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id
             WHERE d.deleted_at IS NULL
@@ -120,7 +130,6 @@ def all_chunks():
     except psycopg.OperationalError:
         print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
         return None
-    return [format_chunk(path, location, content) for path, location, content in rows]
 
 
 

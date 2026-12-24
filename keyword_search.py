@@ -1,6 +1,7 @@
 import math
 import re
 from collections import Counter
+import documents
 
 K1 = 1.2  # 같은 낱말이 여러 번 나올 때 점수를 얼마나 더 줄지
 B = 0.75  # 긴 조각의 점수를 얼마나 깎을지 (0이면 안 깎음)
@@ -22,7 +23,7 @@ def split_words(text):
 
 # 조각들을 미리 세어 둠 (처음에 한 번)
 def build_keyword_index(chunks):
-    counts = [Counter(split_words(chunk)) for chunk in chunks]  # 조각마다 {낱말: 나온 횟수}
+    counts = [Counter(split_words(documents.chunk_text(chunk))) for chunk in chunks] # 조각마다 {낱말: 나온 횟수}
     lengths = [sum(count.values()) for count in counts]         # 조각마다 낱말 수
     return {
         "chunks": chunks,

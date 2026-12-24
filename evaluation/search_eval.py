@@ -9,7 +9,7 @@ from database import connect
 from embedding import embed_query
 from keyword_search import search_keywords
 
-ROOT = Path(__file__).parent.parent  # C:\AI (playground의 한 칸 위)
+ROOT = Path(__file__).parent.parent  # C:\AI (evaluation 한 칸 위)
 TEST_FILE = ROOT / "docs" / "search_test.json"
 SCORES_FILE = ROOT / "docs" / "search_scores.json"
 K = 20  # 20등까지 봄
@@ -22,8 +22,9 @@ def normalize(text):
 
 # 이 조각이 정답인지: 경로가 같고, 근거 글이 들어 있어야 함
 def is_answer(chunk, evidence):
-    return (chunk.startswith("[" + evidence["path"])
-            and normalize(evidence["text"]) in normalize(chunk))
+    text = documents.chunk_text(chunk)
+    return (text.startswith("[" + evidence["path"])
+            and normalize(evidence["text"]) in normalize(text))
 
 
 # 근거마다 몇 등에 나왔는지: [2, None] = 첫 근거는 2등, 둘째 근거는 못 찾음
@@ -162,7 +163,7 @@ def print_failures(scores):
 
         for score, chunk, correct in s["top"]:
             mark = "O" if correct else "X"
-            print(f"  {mark} {score:.3f} {normalize(chunk)[:80]}")
+            print(f"  {mark} {score:.3f} {normalize(documents.chunk_text(chunk))[:80]}")
 
 
 # 저장된 기록: {이름: 질문별 점수}. 아직 파일이 없으면 {}

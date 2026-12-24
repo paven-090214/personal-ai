@@ -58,5 +58,5 @@ def top_k_search(query_vector, index, k=3, threshold=0.5):
         if threshold is None or score >= threshold:
             results.append((score, doc))
 
-    results.sort(reverse=True)
+    results.sort(key=lambda result: result[0], reverse=True)
     return results[:k]

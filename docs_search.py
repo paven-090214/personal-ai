@@ -5,7 +5,7 @@ from pathlib import Path
 import documents
 import readers
 from chunking import chunk_by_length
-from embedding import build_index, top_k_search
+from embedding import embed_document, top_k_search
 from keyword_search import build_keyword_index, search_keywords, split_words
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
@@ -23,41 +23,45 @@ ENGLISH = re.compile(r"[a-z_][a-z0-9_]+")  # 두 글자 이상 영어 낱말 (kp
 # 책장 조각을 DB에서 읽으므로 documents.init(db) 다음에 불러야 함
 def init():
     global README_INDEX, KEYWORD_INDEX
-    chunks = [documents.format_chunk(README, place, text)
-              for place, text in chunk_by_length(readers.read(BASE / README))]
-    README_INDEX = build_index(chunks)
+    chunks = [{"document_id": None, "revision": None, "chunk_index": i,
+               "path": README, "location": place, "content": text}
+              for i, (place, text) in enumerate(chunk_by_length(readers.read(BASE / README)))]
+    README_INDEX = [(chunk, embed_document(documents.chunk_text(chunk))) for chunk in chunks]
     KEYWORD_INDEX = build_keyword_index(chunks + (documents.all_chunks() or []))
 
 
 
 # 여러 검색 결과를 등수로 합침 (RRF) → [(합친 점수, 조각)], 점수 높은 순
 def merge_by_rank(*result_lists):
-    scores = {}
+    scores = {}  # {번호표: 합친 점수}
+    chunks = {}  # {번호표: 조각}
     for results in result_lists:
         for rank, (score, chunk) in enumerate(results, start=1):
-            scores[chunk] = scores.get(chunk, 0) + 1 / (RRF_K + rank)  # 양쪽에 있으면 두 번 더해짐
-    merged = [(score, chunk) for chunk, score in scores.items()]
+            key = documents.chunk_key(chunk)
+            chunks[key] = chunk
+            scores[key] = scores.get(key, 0) + 1 / (RRF_K + rank)  # 양쪽에 있으면 두 번 더해짐
+    merged = [(score, chunks[key]) for key, score in scores.items()]
     merged.sort(key=lambda result: result[0], reverse=True)
     return merged
 
 
 # 관계있는 조각만 남김: 벡터 점수가 기준 이상이거나, 질문의 영어 낱말이 그대로 있는 것
 def filter_related(query, merged, vector_results):
-    close = {chunk for score, chunk in vector_results if score >= THRESHOLD}
+    close = {documents.chunk_key(chunk) for score, chunk in vector_results if score >= THRESHOLD}
     names = {word for word in split_words(query) if ENGLISH.fullmatch(word)}
     return [(score, chunk) for score, chunk in merged
-            if chunk in close or names & set(split_words(chunk))]
+            if documents.chunk_key(chunk) in close
+            or names & set(split_words(documents.chunk_text(chunk)))]
 
 
 
-# README와 책장 문서에서 관계있는 조각 k개 → ([(합친 점수, 글)], 책장 검색 성공 여부)
+# README와 책장 문서에서 관계있는 조각 k개 → ([(합친 점수, 조각)], 책장 검색 성공 여부)
 # 벡터와 키워드로 따로 찾아 등수로 합침. 책장 DB가 실패해도 찾은 것은 돌려줌
 def search_docs(query, query_vector, k=3):
     vector_results = top_k_search(query_vector, README_INDEX, k=CANDIDATES, threshold=None)
     rows = documents.search(query_vector, k=CANDIDATES)
     if rows is not None:
-        vector_results += [(row["score"], documents.format_chunk(row["path"], row["location"], row["content"]))
-                           for row in rows]
+        vector_results += [(row.pop("score"), row) for row in rows]
     vector_results.sort(key=lambda result: result[0], reverse=True)  # README와 책장을 점수 높은 순으로
     vector_results = vector_results[:CANDIDATES]
 
@@ -68,7 +72,7 @@ def search_docs(query, query_vector, k=3):
 
 # 검색 결과를 프롬프트(나중엔 도구 결과)에 넣을 글로
 def docs_text(results, db_ok):
-    parts = [text for score, text in results]
+    parts = [documents.chunk_text(chunk) for score, chunk in results]
     if not db_ok:
         parts.append("(책장 문서를 불러오지 못함. 책장에 관련 내용이 있는지 없는지 모름)")
     return "\n\n".join(parts) or "(관련 자료 없음)"
