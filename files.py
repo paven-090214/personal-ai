@@ -36,6 +36,7 @@ READ_CHARS = 3000      # 한 번에 읽어 줄 글자 수
 MAX_MB = 100           # 이보다 큰 파일은 읽지 않음 (홈서버 Tika와 메모리 보호)
 LISTS = {}         # {드라이브: {"files": 파일들, "missed": 못 연 곳 수, "at": 다 훑은 시각, "seconds": 걸린 시간}}
 BUSY = set()       # 지금 훑고 있는 드라이브
+FAILED = set()     # 마지막 훑기에 실패한 드라이브 (빈 카드 리더기, 잠긴 드라이브 등)
 LAST_REFRESH = 0   # 마지막으로 훑기를 시작한 시각
 LOCK = threading.Lock()  # 위 셋을 보거나 바꾸는 짧은 순간에만 잠금 (훑는 동안에는 잠그지 않음)
 
@@ -113,9 +114,13 @@ def refresh(drive):
     try:
         start = time.perf_counter()
         files, missed = scan(drive)
-        with LOCK:
-            LISTS[drive] = {"files": files, "missed": missed, "at": time.time(), "seconds": time.perf_counter() - start}
+        if drive in drives():  # 훑는 사이에 뽑은 USB면 넣지 않음
+            with LOCK:
+                LISTS[drive] = {"files": files, "missed": missed, "at": time.time(), "seconds": time.perf_counter() - start}
+                FAILED.discard(drive)
     except OSError as error:
+        with LOCK:
+            FAILED.add(drive)
         print(f"  [파일] {drive} 훑기 실패, 옛 목록 유지 ({error})")
     finally:
         with LOCK:
@@ -189,12 +194,15 @@ def find(query="", kinds=None, start=None, end=None, limit=10):
     now = drives()
     with LOCK:
         count = sum(len(one["files"]) for one in LISTS.values())
-        waiting = [drive for drive in now if drive not in LISTS or (not found and drive in BUSY)]
+        failed = [drive for drive in now if drive in FAILED]
+        waiting = [drive for drive in now if drive not in FAILED
+                   and (drive not in LISTS or (not found and drive in BUSY))]
+        missed = sum(one["missed"] for one in LISTS.values())
     print(f"  [파일] {count}개 중 {len(found)}개 찾음 ({(time.perf_counter() - began) * 1000:.0f}ms)"
           + (f", 아직 훑는 중: {', '.join(waiting)}" if waiting else ""))
     files = [{"device_id": DEVICE_ID, "path": file["path"], "size": file["size"],
               "modified": datetime.fromtimestamp(file["modified"], timeutil.KST)} for file in found[:limit]]
-    return {"files": files, "total": len(found), "waiting": waiting}
+    return {"files": files, "total": len(found), "waiting": waiting, "failed": failed, "missed": missed}
 
 
 # 읽어도 되는 곳인지: 파일과 모든 윗폴더를 훑을 때와 같은 규칙(can_list, can_enter)으로 검사
@@ -208,8 +216,10 @@ def can_read(path):
 # 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 읽으면 안 되는 파일이면 None
 def load(path):
     given = Path(os.path.normpath(path))  # D:\ok\..\개인을 D:\개인으로 (..으로 돌아가는 것 막기)
-    if given.anchor.upper() not in drives() or not can_read(given):
+    if not can_read(given):
         return None
+    if given.anchor.upper() not in drives():
+        raise FileNotFoundError(given.anchor)  # 뽑은 USB 등. 네트워크 경로도 여기서 멈춤
     real = given.resolve(strict=True)  # 링크를 따라간 진짜 위치. 없는 파일이면 FileNotFoundError
     if not can_read(real):
         return None
@@ -236,6 +246,8 @@ def take(pieces, start):
 # ok: 읽음 (parts, next: 다음 시작 번호, total: 전체 조각 수) / end: 더 읽을 것이 없음 / empty: 글자가 없음 (스캔한 PDF 등)
 # missing: 파일이 없음 / blocked: 읽지 않기로 한 곳 / offline: Tika에 연결 안 됨 / failed: 그 밖의 실패 (reason)
 def read(path, start=0):
+    if start < 0:  # 파이썬에서 pieces[-1]은 마지막 조각이라, 막지 않으면 엉뚱한 곳을 읽음
+        return {"status": "failed", "reason": "시작 번호는 0부터임"}
     began = time.perf_counter()
     try:
         pieces = load(path)
