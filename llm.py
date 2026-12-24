@@ -3,7 +3,7 @@ from langchain_ollama import ChatOllama, OllamaEmbeddings
 OLLAMA = "http://127.0.0.1:11434"  # Ollama 주소. 다른 PC로 옮기면 여기만 바꿈
 CHAT_MODEL = "gemma4:12b"          # 대화, 생활에 쓰는 모델
 EMBED_MODEL = "embeddinggemma"     # 임베딩 모델
-NUM_CTX = 8192 # 모델이 한 번에 읽을 수 있는 토큰 수 (읽는 양 + 만드는 양)
+NUM_CTX = 16384  # 모델이 한 번에 읽을 수 있는 토큰 수 (읽는 양 + 만드는 양)
 
 # 임베딩 모델 (LangChain). 한 번 만들어 계속 씀
 # timeout: 기본값은 끝없이 기다림이라 120초로 정함 (urllib 때와 같게)
