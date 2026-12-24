@@ -131,7 +131,7 @@ def prepare_question(state, runtime):
     print("  [문서 검색]", [documents.chunk_text(chunk)[:40] for score, chunk in doc_results], "" if db_ok else "(책장 DB 실패)")
     return {
         "query_vector": query_vector,
-        "docs_text": docs_search.docs_text(doc_results, db_ok),
+        "docs_text": docs_search.docs_text(docs_search.widen(doc_results), db_ok),
     }
 
 

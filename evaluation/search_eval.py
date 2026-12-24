@@ -65,13 +65,15 @@ def score_question(question, keyword_index=None):
         results = search(question["query"], query_vector)
     else:
         results = search_keywords(question["query"], keyword_index, k=K)
-    seconds = time.perf_counter() - start  # 아래 raw 검색과 넓히기는 재지 않음
+    seconds = time.perf_counter() - start  # 아래 raw 검색은 재지 않고, 넓히기는 따로 잼
     # 키워드 검색에는 거르기가 없어서 raw도 같은 결과
     raw_results = search_without_filter(question["query"], query_vector) if keyword_index is None else results
 
     ranks = find_ranks(results, question["expected"])
     top = results[:TOP]
+    start = time.perf_counter()
     wide = docs_search.widen(top)  # 케이에게는 위 3개만 가므로 3개만 넓힘
+    wide_seconds = time.perf_counter() - start
     return {
         "id": question["id"],
         "category": question["category"],
@@ -83,6 +85,7 @@ def score_question(question, keyword_index=None):
         "best": min((rank for rank in ranks if rank is not None), default=None),
         "count": len(results),  # 거르기를 통과한 조각 수 (답 없는 질문이면 0이어야 함)
         "seconds": seconds,
+        "wide_seconds": wide_seconds,
         "wide_ranks": find_ranks(wide, question["expected"]),  # 넓힌 뒤 근거마다 등수
         "chars": len(docs_search.docs_text(top, True)),        # 프롬프트에 들어갈 글자 수
         "wide_chars": len(docs_search.docs_text(wide, True)),
@@ -135,6 +138,10 @@ def print_wide(answerable, need_all):
     for name, key in (("넓히기 전", "chars"), ("넓힌 뒤", "wide_chars")):
         chars = [s[key] for s in answerable]
         print(f"글자 수 {name}  평균 {sum(chars) / len(chars):.0f}자, 최대 {max(chars)}자")
+    if "wide_seconds" in answerable[0]:  # 시간을 재기 전의 옛 기록에는 없음
+        average = sum(s["wide_seconds"] for s in answerable) / len(answerable)
+        print(f"넓히는 시간  평균 {average * 1000:.0f}ms")
+
 
 # 맞은 질문인지: one은 하나라도, all은 모두 3등 안 / none은 조각을 주지 않아야 함
 def is_pass(s):
@@ -195,7 +202,7 @@ def load_records():
 def save_record(records, name, scores):
     records.pop(name, None)
     records[name] = [{key: s[key] for key in ("id", "need", "ranks", "best", "count", "seconds",
-                                             "wide_ranks", "chars", "wide_chars")}
+                                             "wide_ranks", "chars", "wide_chars", "wide_seconds")}
                      for s in scores]
     SCORES_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n'{name}' 이름으로 저장함")
