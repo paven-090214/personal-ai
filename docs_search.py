@@ -1,36 +1,69 @@
 import os
+import re
 from pathlib import Path
 
 import documents
 import readers
 from chunking import chunk_by_length
 from embedding import build_index, top_k_search
+from keyword_search import build_keyword_index, search_keywords, split_words
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
 SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_files가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
+KEYWORD_INDEX = build_keyword_index([])  # init()이 채움
+CANDIDATES = 50  # 합치기 전에 검색마다 가져올 조각 수
 THRESHOLD = 0.3  # 이보다 낮으면 관계없는 문서로 봄 (README, 책장 모두)
+RRF_K = 60  # 등수로 합칠 때 더하는 수. 클수록 1등과 2등의 차이가 작아짐
+ENGLISH = re.compile(r"[a-z_][a-z0-9_]+")  # 두 글자 이상 영어 낱말 (kpl, rctime). 숫자로 시작하면 뺌
 
 
-# 시작할 때 README만 임베딩 (책장 문서는 ingest가 미리 DB에 넣어 둠)
+# 시작할 때 README를 임베딩하고, README와 책장 조각으로 키워드 색인을 만듦
+# 책장 조각을 DB에서 읽으므로 documents.init(db) 다음에 불러야 함
 def init():
-    global README_INDEX
+    global README_INDEX, KEYWORD_INDEX
     chunks = [documents.format_chunk(README, place, text)
               for place, text in chunk_by_length(readers.read(BASE / README))]
     README_INDEX = build_index(chunks)
+    KEYWORD_INDEX = build_keyword_index(chunks + (documents.all_chunks() or []))
 
 
-# README와 책장 문서에서 비슷한 조각 k개 → ([(점수, 글)], 책장 검색 성공 여부)
-# 책장 DB가 실패해도 README 결과는 돌려줌
-def search_docs(query_vector, k=3):
-    results = top_k_search(query_vector, README_INDEX, k=k, threshold=THRESHOLD)
-    rows = documents.search(query_vector, k=k)
+
+# 여러 검색 결과를 등수로 합침 (RRF) → [(합친 점수, 조각)], 점수 높은 순
+def merge_by_rank(*result_lists):
+    scores = {}
+    for results in result_lists:
+        for rank, (score, chunk) in enumerate(results, start=1):
+            scores[chunk] = scores.get(chunk, 0) + 1 / (RRF_K + rank)  # 양쪽에 있으면 두 번 더해짐
+    merged = [(score, chunk) for chunk, score in scores.items()]
+    merged.sort(key=lambda result: result[0], reverse=True)
+    return merged
+
+
+# 관계있는 조각만 남김: 벡터 점수가 기준 이상이거나, 질문의 영어 낱말이 그대로 있는 것
+def filter_related(query, merged, vector_results):
+    close = {chunk for score, chunk in vector_results if score >= THRESHOLD}
+    names = {word for word in split_words(query) if ENGLISH.fullmatch(word)}
+    return [(score, chunk) for score, chunk in merged
+            if chunk in close or names & set(split_words(chunk))]
+
+
+
+# README와 책장 문서에서 관계있는 조각 k개 → ([(합친 점수, 글)], 책장 검색 성공 여부)
+# 벡터와 키워드로 따로 찾아 등수로 합침. 책장 DB가 실패해도 찾은 것은 돌려줌
+def search_docs(query, query_vector, k=3):
+    vector_results = top_k_search(query_vector, README_INDEX, k=CANDIDATES, threshold=None)
+    rows = documents.search(query_vector, k=CANDIDATES)
     if rows is not None:
-        results += [(row["score"], documents.format_chunk(row["path"], row["location"], row["content"]))
-                    for row in rows if row["score"] >= THRESHOLD]
-    results.sort(key=lambda result: result[0], reverse=True)  # 점수 높은 순으로 합침
-    return results[:k], rows is not None
+        vector_results += [(row["score"], documents.format_chunk(row["path"], row["location"], row["content"]))
+                           for row in rows]
+    vector_results.sort(key=lambda result: result[0], reverse=True)  # README와 책장을 점수 높은 순으로
+    vector_results = vector_results[:CANDIDATES]
+
+    keyword_results = search_keywords(query, KEYWORD_INDEX, k=CANDIDATES)
+    merged = merge_by_rank(vector_results, keyword_results)
+    return filter_related(query, merged, vector_results)[:k], rows is not None
 
 
 # 검색 결과를 프롬프트(나중엔 도구 결과)에 넣을 글로

@@ -127,7 +127,7 @@ class KeiState(AgentState):
 def prepare_question(state, runtime):
     question = next(m for m in reversed(state["messages"]) if isinstance(m, HumanMessage))
     query_vector = embed_query(question.content)
-    doc_results, db_ok = docs_search.search_docs(query_vector)
+    doc_results, db_ok = docs_search.search_docs(question.content, query_vector)
     print("  [문서 검색]", [text[:40] for score, text in doc_results], "" if db_ok else "(책장 DB 실패)")
     return {
         "query_vector": query_vector,
@@ -217,8 +217,8 @@ def init():
     memory.init(db)
     activity.init(db)
     schedule.init(db)
-    docs_search.init()
     documents.init(db)
+    docs_search.init()  # 책장 조각을 읽으므로 documents.init 다음
 
 def load_history():
     if HISTORY.exists():

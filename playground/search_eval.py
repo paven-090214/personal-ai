@@ -7,6 +7,7 @@ import docs_search
 import documents
 from database import connect
 from embedding import embed_query
+from keyword_search import search_keywords
 
 ROOT = Path(__file__).parent.parent  # C:\AI (playground의 한 칸 위)
 TEST_FILE = ROOT / "docs" / "search_test.json"
@@ -39,29 +40,34 @@ def find_ranks(results, expected):
 
 
 # 케이와 같은 검색. DB가 실패하면 점수가 틀리게 나오므로 멈춤
-def search(query_vector):
-    results, db_ok = docs_search.search_docs(query_vector, k=K)
+def search(query, query_vector):
+    results, db_ok = docs_search.search_docs(query, query_vector, k=K)
     if not db_ok:
         raise RuntimeError("책장 DB 검색 실패. SSH 터널을 확인하세요.")
     return results
 
 
 # 기준 점수(THRESHOLD)로 거르지 않은 검색
-def search_without_threshold(query_vector):
+def search_without_threshold(query, query_vector):
     original = docs_search.THRESHOLD
     docs_search.THRESHOLD = -1  # 코사인 유사도는 -1 이상이라 아무것도 걸러지지 않음
     try:
-        return search(query_vector)
+        return search(query, query_vector)
     finally:
         docs_search.THRESHOLD = original  # 중간에 오류가 나도 되돌림
 
 
-# 질문 하나 채점
-def score_question(question):
+# 질문 하나 채점. keyword_index가 있으면 키워드로만, 없으면 벡터로 찾음
+def score_question(question, keyword_index=None):
     start = time.perf_counter()
-    query_vector = embed_query(question["query"])
-    results = search(query_vector)
-    seconds = time.perf_counter() - start  # 임베딩 + 검색. 아래 raw 검색은 채점용이라 재지 않음
+    if keyword_index is None:
+        query_vector = embed_query(question["query"])
+        results = search(question["query"], query_vector)
+    else:
+        results = search_keywords(question["query"], keyword_index, k=K)
+    seconds = time.perf_counter() - start  # 아래 raw 검색은 채점용이라 재지 않음
+    # 키워드 검색에는 기준 점수가 없어서 raw도 같은 결과
+    raw_results = search_without_threshold(question["query"], query_vector) if keyword_index is None else results
 
     ranks = find_ranks(results, question["expected"])
     return {
@@ -71,7 +77,7 @@ def score_question(question):
         "need": question["need"],
         "evidence": [e["text"] for e in question["expected"]],
         "ranks": ranks,
-        "raw_ranks": find_ranks(search_without_threshold(query_vector), question["expected"]),
+        "raw_ranks": find_ranks(raw_results, question["expected"]),
         "best": min((rank for rank in ranks if rank is not None), default=None),
         "count": len(results),  # 기준을 넘은 조각 수 (답 없는 질문이면 0이어야 함)
         "seconds": seconds,
@@ -156,7 +162,7 @@ def print_failures(scores):
 
         for score, chunk, correct in s["top"]:
             mark = "O" if correct else "X"
-            print(f"  {mark} {score:.2f} {normalize(chunk)[:80]}")
+            print(f"  {mark} {score:.3f} {normalize(chunk)[:80]}")
 
 
 # 저장된 기록: {이름: 질문별 점수}. 아직 파일이 없으면 {}
@@ -200,18 +206,24 @@ def print_changes(records, scores):
 
     old_by_id = {s["id"]: s for s in old_scores}
     pairs = [(old_by_id[s["id"]], s) for s in scores if s["id"] in old_by_id]
-    better = [(old, new) for old, new in pairs if quality(new) > quality(old)]
-    worse = [(old, new) for old, new in pairs if quality(new) < quality(old)]
+    better = [(old, new) for old, new in pairs if is_pass(new) and not is_pass(old)]
+    worse = [(old, new) for old, new in pairs if is_pass(old) and not is_pass(new)]
     for title, changes in (("좋아진 질문", better), ("나빠진 질문", worse)):
         print(f"\n[{title}] {len(changes)}개")
         for old, new in changes:
             print(f"  {new['id']}번 {result_text(old)} → {result_text(new)}  {new['query']}")
+
+    same = [(old, new) for old, new in pairs if is_pass(old) == is_pass(new)]
+    up = [new["id"] for old, new in same if quality(new) > quality(old)]
+    down = [new["id"] for old, new in same if quality(new) < quality(old)]
+    print(f"\n[맞고 틀림은 그대로, 순위나 조각 수만 바뀜] 좋아짐 {up} / 나빠짐 {down}")
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--holdout", action="store_true", help="남겨 둔 질문만 채점 (b-7에서만)")
     parser.add_argument("--save", metavar="이름", help="이 이름으로 점수 저장 (예: vector)")
+    parser.add_argument("--keyword", action="store_true", help="키워드 검색만 채점")
     args = parser.parse_args()
     if args.holdout and args.save:
         parser.error("--holdout 점수는 저장하지 않아요.")
@@ -224,7 +236,8 @@ def main():
 
     questions = json.loads(TEST_FILE.read_text(encoding="utf-8"))
     questions = [q for q in questions if q["holdout"] == args.holdout]
-    scores = [score_question(q) for q in questions]
+    keyword_index = docs_search.KEYWORD_INDEX if args.keyword else None
+    scores = [score_question(q, keyword_index) for q in questions]
     print_summary(scores)
     print_categories(scores)
     print_failures(scores)

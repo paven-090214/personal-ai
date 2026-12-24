@@ -102,6 +102,28 @@ def search(query_vector, k=3):
         return None
 
 
+
+# 숨기지 않은 모든 조각을 글로 (키워드 색인용). 실패하면 None (없으면 [])
+def all_chunks():
+    if DB is None:
+        return None
+    try:
+        rows = DB.execute(
+            """
+            SELECT d.path, c.location, c.content
+            FROM doc_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE d.deleted_at IS NULL
+            ORDER BY d.path, c.chunk_index
+            """
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
+    return [format_chunk(path, location, content) for path, location, content in rows]
+
+
+
 # life가 읽을 수 있는 문서: 숨기지 않았고 조각이 있는 것 (경로 순). 실패하면 None (없으면 [])
 def readable():
     if DB is None:
