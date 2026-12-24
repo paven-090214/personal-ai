@@ -22,9 +22,8 @@ def normalize(text):
 
 # 이 조각이 정답인지: 경로가 같고, 근거 글이 들어 있어야 함
 def is_answer(chunk, evidence):
-    text = documents.chunk_text(chunk)
-    return (text.startswith("[" + evidence["path"])
-            and normalize(evidence["text"]) in normalize(text))
+    return (chunk["path"] == evidence["path"]
+            and normalize(evidence["text"]) in normalize(chunk["content"]))
 
 
 # 근거마다 몇 등에 나왔는지: [2, None] = 첫 근거는 2등, 둘째 근거는 못 찾음
@@ -48,17 +47,17 @@ def search(query, query_vector):
     return results
 
 
-# 기준 점수(THRESHOLD)로 거르지 않은 검색
-def search_without_threshold(query, query_vector):
-    original = docs_search.THRESHOLD
-    docs_search.THRESHOLD = -1  # 코사인 유사도는 -1 이상이라 아무것도 걸러지지 않음
+# 거르기(filter_related)를 끈 검색
+def search_without_filter(query, query_vector):
+    original = docs_search.filter_related
+    docs_search.filter_related = lambda query, merged, vector_results: merged  # 거르지 않고 그대로
     try:
         return search(query, query_vector)
     finally:
-        docs_search.THRESHOLD = original  # 중간에 오류가 나도 되돌림
+        docs_search.filter_related = original  # 중간에 오류가 나도 되돌림
 
 
-# 질문 하나 채점. keyword_index가 있으면 키워드로만, 없으면 벡터로 찾음
+# 질문 하나 채점. keyword_index가 있으면 키워드로만, 없으면 케이와 같은 하이브리드로 찾음
 def score_question(question, keyword_index=None):
     start = time.perf_counter()
     if keyword_index is None:
@@ -66,11 +65,13 @@ def score_question(question, keyword_index=None):
         results = search(question["query"], query_vector)
     else:
         results = search_keywords(question["query"], keyword_index, k=K)
-    seconds = time.perf_counter() - start  # 아래 raw 검색은 채점용이라 재지 않음
-    # 키워드 검색에는 기준 점수가 없어서 raw도 같은 결과
-    raw_results = search_without_threshold(question["query"], query_vector) if keyword_index is None else results
+    seconds = time.perf_counter() - start  # 아래 raw 검색과 넓히기는 재지 않음
+    # 키워드 검색에는 거르기가 없어서 raw도 같은 결과
+    raw_results = search_without_filter(question["query"], query_vector) if keyword_index is None else results
 
     ranks = find_ranks(results, question["expected"])
+    top = results[:TOP]
+    wide = docs_search.widen(top)  # 케이에게는 위 3개만 가므로 3개만 넓힘
     return {
         "id": question["id"],
         "category": question["category"],
@@ -80,11 +81,14 @@ def score_question(question, keyword_index=None):
         "ranks": ranks,
         "raw_ranks": find_ranks(raw_results, question["expected"]),
         "best": min((rank for rank in ranks if rank is not None), default=None),
-        "count": len(results),  # 기준을 넘은 조각 수 (답 없는 질문이면 0이어야 함)
+        "count": len(results),  # 거르기를 통과한 조각 수 (답 없는 질문이면 0이어야 함)
         "seconds": seconds,
+        "wide_ranks": find_ranks(wide, question["expected"]),  # 넓힌 뒤 근거마다 등수
+        "chars": len(docs_search.docs_text(top, True)),        # 프롬프트에 들어갈 글자 수
+        "wide_chars": len(docs_search.docs_text(wide, True)),
         # 케이가 실제로 보는 위 3개: (점수, 조각, 정답인지)
         "top": [(score, chunk, any(is_answer(chunk, e) for e in question["expected"]))
-                for score, chunk in results[:TOP]],
+                for score, chunk in top],
     }
 
 
@@ -106,7 +110,7 @@ def print_summary(scores):
     # 1등이면 1점, 2등 1/2점, 3등 1/3점 ... 10등 밖이나 못 찾음은 0점
     points = [1 / s["best"] if s["best"] is not None and s["best"] <= 10 else 0
               for s in answerable]
-    print(f"MRR  {sum(points) / len(points):.3f}")
+    print(f"MRR@10  {sum(points) / len(points):.3f}")
 
     found_all = sum(all(rank is not None and rank <= 3 for rank in s["ranks"]) for s in need_all)
     print_ratio("모두 찾음(3등 안)", found_all, len(need_all))
@@ -117,6 +121,20 @@ def print_summary(scores):
     average = sum(s["seconds"] for s in scores) / len(scores)
     print(f"검색 시간  평균 {average * 1000:.0f}ms")
 
+    if "wide_ranks" in scores[0]:  # 넓히기를 재기 전의 옛 기록에는 없음
+        print_wide(answerable, need_all)
+
+
+# 위 3개에 앞뒤 조각을 붙인 뒤의 점수와 글자 수
+def print_wide(answerable, need_all):
+    print("\n[위 3개를 넓힌 뒤]")
+    found_all = sum(None not in s["wide_ranks"] for s in need_all)
+    print_ratio("넓힌 뒤 모두 찾음", found_all, len(need_all))
+    print("새로 모두 찾은 질문", [s["id"] for s in need_all
+                           if None not in s["wide_ranks"] and not is_pass(s)])
+    for name, key in (("넓히기 전", "chars"), ("넓힌 뒤", "wide_chars")):
+        chars = [s[key] for s in answerable]
+        print(f"글자 수 {name}  평균 {sum(chars) / len(chars):.0f}자, 최대 {max(chars)}자")
 
 # 맞은 질문인지: one은 하나라도, all은 모두 3등 안 / none은 조각을 주지 않아야 함
 def is_pass(s):
@@ -176,7 +194,8 @@ def load_records():
 # 같은 이름이 있으면 새 점수로 바꾸고, 가장 최근 기록이 되게 맨 뒤로 보냄
 def save_record(records, name, scores):
     records.pop(name, None)
-    records[name] = [{key: s[key] for key in ("id", "need", "ranks", "best", "count", "seconds")}
+    records[name] = [{key: s[key] for key in ("id", "need", "ranks", "best", "count", "seconds",
+                                             "wide_ranks", "chars", "wide_chars")}
                      for s in scores]
     SCORES_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"\n'{name}' 이름으로 저장함")
