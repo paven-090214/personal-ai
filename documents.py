@@ -113,7 +113,7 @@ def search(query_vector, k=3):
 
 
 
-# 숨기지 않은 모든 조각을 글로 (키워드 색인용). 실패하면 None (없으면 [])
+# 숨기지 않은 모든 조각 (키워드 색인용). 실패하면 None (없으면 [])
 def all_chunks():
     if DB is None:
         return None
@@ -168,6 +168,42 @@ def read_chunk(document_id, revision, chunk_index):
             """,
             (document_id, revision, chunk_index),
         ).fetchone()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
+
+
+
+# 찾은 조각들의 앞뒤 1개씩을 한 번에 읽음 → [조각, ...]. 실패하면 None (이웃이 없으면 [])
+# 같은 문서, 같은 위치(쪽, 제목)의 조각만. 그사이 문서가 바뀌었거나(revision) 숨겼으면 안 나옴
+def neighbors(chunks):
+    # README(문서 번호 None)와 위치가 빈 조각은 넓히지 않음
+    targets = [chunk for chunk in chunks
+               if chunk["document_id"] is not None and chunk["location"]]
+    if not targets:
+        return []
+    if DB is None:
+        return None
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            """
+            SELECT DISTINCT d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content
+            FROM unnest(%s::int[], %s::int[], %s::int[], %s::text[])
+                 AS found(document_id, revision, chunk_index, location)
+            JOIN documents d ON d.id = found.document_id AND d.revision = found.revision
+            JOIN doc_chunks c ON c.document_id = d.id
+                             AND c.location = found.location
+                             AND c.chunk_index IN (found.chunk_index - 1, found.chunk_index + 1)
+            WHERE d.deleted_at IS NULL
+            ORDER BY document_id, chunk_index
+            """,
+            (
+                [chunk["document_id"] for chunk in targets],
+                [chunk["revision"] for chunk in targets],
+                [chunk["chunk_index"] for chunk in targets],
+                [chunk["location"] for chunk in targets],
+            ),
+        ).fetchall()
     except psycopg.OperationalError:
         print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
         return None

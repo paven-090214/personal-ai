@@ -70,6 +70,27 @@ def search_docs(query, query_vector, k=3):
     return filter_related(query, merged, vector_results)[:k], rows is not None
 
 
+# 찾은 조각에 같은 쪽의 앞뒤 조각을 이어 붙임 → [(점수, 넓힌 조각)], 등수 순서 그대로
+# 겹치는 조각은 앞 등수에만 넣음. 이웃을 못 읽으면(DB 실패) 찾은 조각만 돌려줌
+def widen(results):
+    near = {documents.chunk_key(chunk): chunk
+            for chunk in documents.neighbors([chunk for score, chunk in results]) or []}
+    used = set()  # 이미 넣은 조각의 번호표
+    widened = []
+    for score, chunk in results:
+        document_id, revision, index = documents.chunk_key(chunk)
+        before = near.get((document_id, revision, index - 1))
+        after = near.get((document_id, revision, index + 1))
+        parts = [part for part in (before, chunk, after)
+                 if part and part["location"] == chunk["location"]
+                 and documents.chunk_key(part) not in used]
+        used.update(documents.chunk_key(part) for part in parts)
+        if parts:  # 앞 등수에 모두 들어갔으면 비어 있음
+            content = "\n".join(part["content"] for part in parts)
+            widened.append((score, {**chunk, "content": content}))
+    return widened
+
+
 # 검색 결과를 프롬프트(나중엔 도구 결과)에 넣을 글로
 def docs_text(results, db_ok):
     parts = [documents.chunk_text(chunk) for score, chunk in results]
