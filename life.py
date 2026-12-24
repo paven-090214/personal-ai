@@ -139,10 +139,11 @@ def read_book(doc, bookmarks):
     if chunk is None:
         print("  [읽기 건너뜀] 문서가 바뀌었거나 숨겨졌거나 DB를 읽지 못했어요")
         return None, ""
+    place = f"{chunk['location']} " if chunk["location"] else ""  # txt, sql 등은 위치가 없어 부분 번호만 보여 줌
     review = ask(
         "너는 방금 책장에서 문서 한 부분을 읽었다.\n"
         f"문서: {doc['title']} ({doc['path']})\n"
-        f"위치: {chunk['location'] or '처음'} ({index + 1}/{doc['parts']} 부분)\n"
+        f"위치: {place}({index + 1}/{doc['parts']} 부분)\n"
         f"--- 읽은 내용 ---\n{chunk['content']}\n--- 끝 ---\n"
         "읽은 내용에서 하나만 골라, 읽고 든 생각을 thought에 케이의 말투로 짧게 한 문장만 써. "
         "내용에 없는 것은 지어내지 마.",
