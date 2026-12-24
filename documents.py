@@ -88,17 +88,36 @@ def hide(document_ids):
     )
 
 
-# 질문과 비슷한 조각 k개 (숨긴 문서는 뺌), 점수 높은 순. 실패하면 None (조각이 없으면 [])
+# 책장의 지문을 만드는 SQL. 보이고 조각이 있는 문서의 "번호:판"을 이어 붙여 md5로 줄임 (예: "1:2,3:1,10:4" → 32글자)
+# 문서를 추가, 수정, 숨김, 복원하면 달라짐. 규칙이 어긋나지 않게 search와 all_chunks가 이것을 같이 씀
+FINGERPRINT = """
+    (SELECT md5(string_agg(d.id || ':' || d.revision, ',' ORDER BY d.id))
+     FROM documents d
+     WHERE d.deleted_at IS NULL
+       AND EXISTS (SELECT 1 FROM doc_chunks c WHERE c.document_id = d.id))
+"""
+
+
+# 줄마다 붙어 온 지문을 떼어 냄 → (조각들, 지문). 조각이 없으면 지문도 없음: ([], None)
+def split_fingerprint(rows):
+    fingerprint = rows[0]["fingerprint"] if rows else None
+    for row in rows:
+        del row["fingerprint"]
+    return rows, fingerprint
+
+
+# 질문과 비슷한 조각 k개 (숨긴 문서는 뺌), 점수 높은 순 → (조각들, 지문). 실패하면 (None, None)
 # 점수 = 1 - 코사인 거리(<=>) = 코사인 유사도. 기준 점수로 거르는 건 docs_search가 함
 def search(query_vector, k=3):
     if DB is None:
-        return None
+        return None, None
     q = str(query_vector)  # DB에 넘기려고 문자열로
     try:
-        return DB.cursor(row_factory=dict_row).execute(
-            """
+        rows = DB.cursor(row_factory=dict_row).execute(
+            f"""
             SELECT 1 - (c.embedding <=> %(q)s::vector) AS score,
-                   d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content
+                   d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content,
+                   {FINGERPRINT} AS fingerprint
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id
             WHERE d.deleted_at IS NULL
@@ -109,18 +128,19 @@ def search(query_vector, k=3):
         ).fetchall()
     except psycopg.OperationalError:
         print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
-        return None
+        return None, None
+    return split_fingerprint(rows)
 
 
-
-# 숨기지 않은 모든 조각 (키워드 색인용). 실패하면 None (없으면 [])
+# 숨기지 않은 모든 조각 (키워드 색인용) → (조각들, 지문). 실패하면 (None, None)
 def all_chunks():
     if DB is None:
-        return None
+        return None, None
     try:
-        return DB.cursor(row_factory=dict_row).execute(
-            """
-            SELECT d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content
+        rows = DB.cursor(row_factory=dict_row).execute(
+            f"""
+            SELECT d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content,
+                   {FINGERPRINT} AS fingerprint
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id
             WHERE d.deleted_at IS NULL
@@ -129,7 +149,8 @@ def all_chunks():
         ).fetchall()
     except psycopg.OperationalError:
         print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
-        return None
+        return None, None
+    return split_fingerprint(rows)
 
 
 

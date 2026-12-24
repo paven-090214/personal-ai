@@ -1,5 +1,6 @@
 import os
 import re
+import time
 from pathlib import Path
 
 import documents
@@ -13,6 +14,7 @@ SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_files가 들어가지 않
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
 KEYWORD_INDEX = build_keyword_index([])  # init()이 채움
+SHELF_FINGERPRINT = None  # KEYWORD_INDEX를 만들 때의 책장 지문
 CANDIDATES = 50  # 합치기 전에 검색마다 가져올 조각 수
 THRESHOLD = 0.3  # 이보다 낮으면 관계없는 문서로 봄 (README, 책장 모두)
 RRF_K = 60  # 등수로 합칠 때 더하는 수. 클수록 1등과 2등의 차이가 작아짐
@@ -22,12 +24,28 @@ ENGLISH = re.compile(r"[a-z_][a-z0-9_]+")  # 두 글자 이상 영어 낱말 (kp
 # 시작할 때 README를 임베딩하고, README와 책장 조각으로 키워드 색인을 만듦
 # 책장 조각을 DB에서 읽으므로 documents.init(db) 다음에 불러야 함
 def init():
-    global README_INDEX, KEYWORD_INDEX
+    global README_INDEX, KEYWORD_INDEX, SHELF_FINGERPRINT
     chunks = [{"document_id": None, "revision": None, "chunk_index": i,
                "path": README, "location": place, "content": text}
               for i, (place, text) in enumerate(chunk_by_length(readers.read(BASE / README)))]
     README_INDEX = [(chunk, embed_document(documents.chunk_text(chunk))) for chunk in chunks]
-    KEYWORD_INDEX = build_keyword_index(chunks + (documents.all_chunks() or []))
+    KEYWORD_INDEX, SHELF_FINGERPRINT = build_keyword_index(chunks), None  # 책장을 못 읽어도 README는 찾게
+    refresh_keyword_index()
+
+
+# 책장 조각을 다시 읽어 키워드 색인을 새로 만듦 → 성공 여부
+# 다 만든 뒤 색인과 지문을 함께 바꿈. 실패하면 둘 다 옛것 그대로라 다음 질문에서 다시 시도함
+def refresh_keyword_index():
+    global KEYWORD_INDEX, SHELF_FINGERPRINT
+    start = time.perf_counter()
+    shelf, fingerprint = documents.all_chunks()
+    if shelf is None:
+        return False
+    readme = [chunk for chunk, vector in README_INDEX]
+    index = build_keyword_index(readme + shelf)
+    KEYWORD_INDEX, SHELF_FINGERPRINT = index, fingerprint
+    print(f"  [색인] 새로 만듦 (조각 {len(readme) + len(shelf)}개, {(time.perf_counter() - start) * 1000:.0f}ms)")
+    return True
 
 
 
@@ -59,8 +77,10 @@ def filter_related(query, merged, vector_results):
 # 벡터와 키워드로 따로 찾아 등수로 합침. 책장 DB가 실패해도 찾은 것은 돌려줌
 def search_docs(query, query_vector, k=3):
     vector_results = top_k_search(query_vector, README_INDEX, k=CANDIDATES, threshold=None)
-    rows = documents.search(query_vector, k=CANDIDATES)
+    rows, fingerprint = documents.search(query_vector, k=CANDIDATES)
     if rows is not None:
+        if fingerprint != SHELF_FINGERPRINT:  # 책장이 바뀜 (추가, 수정, 숨김, 복원)
+            refresh_keyword_index()
         vector_results += [(row.pop("score"), row) for row in rows]
     vector_results.sort(key=lambda result: result[0], reverse=True)  # README와 책장을 점수 높은 순으로
     vector_results = vector_results[:CANDIDATES]
