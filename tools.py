@@ -119,6 +119,10 @@ def find_files(
     if not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
         result = files.find(query, wanted)
         note = f"{folder} 폴더에서는 못 찾아서 모든 폴더에서 찾음. "
+    if not result["total"] and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
+        result = files.find("", wanted, start, end, folder)
+        note = (f"'{query}'이 이름에 든 파일은 0개. 아래는 이름을 빼고 종류로만 찾은 다른 후보라, "
+                "선생님이 고르기 전에는 읽지 않기. ")
     if not result["total"]:
         only = f" (종류가 {', '.join(sorted(wanted))}인 것만 찾음)" if wanted else ""
         text = f"{files.DEVICE_NAME}에서 이름으로 찾지 못했음{only}" + unseen_text(result)

@@ -29,3 +29,9 @@ def test_종류는_이름의_끝으로_좁힘(tmp_path, monkeypatch):
     assert names({".jpg"}) == {"c.jpg"}
     assert names({".tar.gz"}) == {"a.tar.gz"}
     assert len(names(set())) == 4
+
+
+def test_UTF16으로_저장한_열쇠도_알아봄(tmp_path):
+    key = tmp_path / "key.txt"
+    key.write_text("-----BEGIN PRIVATE KEY-----가짜", encoding="utf-16")
+    assert files.has_key(key)

@@ -107,3 +107,29 @@ def test_많이_찾으면_종류별_개수를_알림(reads, monkeypatch):
     monkeypatch.setattr(files, "find", lambda *args, **kwargs: many)
     state = run([[("find_files", {"query": "background"})]])
     assert ".jpg 1801개, .png 16개" in state["messages"][2].text
+
+
+# "D 폴더의 포토샵 파일": 이름만 빼고 다시 찾고, 폴더와 종류는 지킴. 읽지는 않음
+def test_이름과_종류로_못_찾으면_이름을_빼고_찾음(reads, monkeypatch):
+    calls = []
+
+    def fake_find(query="", kinds=None, start=None, end=None, folder="", limit=10):
+        calls.append((query, kinds, folder))
+        if query:
+            return NOT_FOUND
+        return {**NOT_FOUND, "files": [{**NEW, "size": 1, "modified": datetime(2026, 12, 25)}], "total": 1}
+
+    monkeypatch.setattr(files, "find", fake_find)
+    state = run([[("find_files", {"query": "포토샵", "kinds": "psd", "folder": "D:"})]])
+    assert calls[-1] == ("", {".psd"}, "D:")
+    assert "'포토샵'이 이름에 든 파일은 0개" in state["messages"][2].text
+    assert state["found_files"] == [NEW]
+    assert reads == []
+
+
+def test_종류를_말하지_않으면_이름을_빼지_않음(monkeypatch):
+    calls = []
+    monkeypatch.setattr(files, "find", lambda query="", *args, **kwargs: calls.append(query) or NOT_FOUND)
+    state = run([[("find_files", {"query": "졸업사진"})]])
+    assert calls == ["졸업사진"]
+    assert state["found_files"] == []

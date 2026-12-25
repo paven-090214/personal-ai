@@ -231,7 +231,8 @@ def can_read(path):
 # 비밀 열쇠가 든 파일인지. 확장자가 없거나 json 안에 든 열쇠도 알아봄. 앞의 64KB만 봄
 def has_key(path):
     with open(path, "rb") as file:
-        return KEY_MARK.search(file.read(65_536)) is not None
+        head = file.read(65_536).replace(b"\0", b"")  # UTF-16은 영어 글자마다 빈 바이트가 끼어 있어 빼고 견줌
+    return KEY_MARK.search(head) is not None
 
 
 # 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 읽으면 안 되는 파일이면 None
