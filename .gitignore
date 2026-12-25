@@ -2,7 +2,9 @@ docs/con.md
 docs/*.json
 docs/kei_story.md
 docs/wishlist.md
-docs/text.md
+docs/claude_answer.md
+docs/codex.md
+docs/gpt.md
 CLAUDE.md
 AGENTS.md
 docs/*.md

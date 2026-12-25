@@ -168,9 +168,11 @@ def start():
     threading.Thread(target=loop, daemon=True).start()
 
 
-# 지금 있는 목록에서 조건에 맞는 파일을 모두 찾음. 파일 이름에 낱말이 많은 것 먼저, 그다음 최근에 고친 순
-def match(query, kinds, start, end):
+# 지금 있는 목록에서 조건에 맞는 파일을 모두 찾음. 이름이 똑같은 것, 파일 이름에 낱말이 많은 것, 최근에 고친 것 순
+def match(query, kinds, start, end, folder):
     words = [simplify(word) for word in query.split()]
+    places = [simplify(word) for word in folder.split()]
+    whole = "".join(words)
     after = datetime.combine(start, datetime.min.time(), timeutil.KST).timestamp() if start else 0
     before = datetime.combine(end + timedelta(days=1), datetime.min.time(), timeutil.KST).timestamp() if end else float("inf")
     with LOCK:
@@ -178,8 +180,10 @@ def match(query, kinds, start, end):
     found = [file for files in lists for file in files
              if after <= file["modified"] < before
              and (not kinds or os.path.splitext(file["path"])[1].lower() in kinds)
-             and all(word in file["text"] for word in words)]
-    found.sort(key=lambda file: (sum(word in file["name"] for word in words), file["modified"]), reverse=True)
+             and all(word in file["text"] for word in words)
+             and all(place in file["text"][:-len(file["name"])] for place in places)]  # 이름을 뺀 앞부분 = 폴더
+    found.sort(key=lambda file: (whole in (file["name"], os.path.splitext(file["name"])[0]),
+                                 sum(word in file["name"] for word in words), file["modified"]), reverse=True)
     return found
 
 
@@ -188,13 +192,13 @@ def match(query, kinds, start, end):
 # → {"files": 앞의 limit개, "total": 찾은 수,
 #    "waiting": 한 번도 못 훑은 드라이브 (하나도 못 찾았으면 다시 훑는 중인 곳도. 옛 목록으로 찾았으면 넣지 않음),
 #    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수}
-def find(query="", kinds=None, start=None, end=None, limit=10):
+def find(query="", kinds=None, start=None, end=None, folder="", limit=10):
     began = time.perf_counter()
-    found = match(query, kinds, start, end)
+    found = match(query, kinds, start, end, folder)
     if not found and time.time() - LAST_REFRESH > RETRY_SECONDS:  # 방금 생긴 파일일 수 있음
         refresh_all()
         wait(WAIT_SECONDS)
-        found = match(query, kinds, start, end)
+        found = match(query, kinds, start, end, folder)
     now = drives()
     with LOCK:
         count = sum(len(one["files"]) for one in LISTS.values())

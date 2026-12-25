@@ -81,6 +81,7 @@ def find_files(
     runtime: ToolRuntime,
     query: Annotated[str, "파일이나 폴더 이름에 들어 있을 낱말만. 예: 운영체제 과제"] = "",
     kinds: Annotated[str, "파일 종류를 확장자로. 말로 하면 바꿔 적는다 (한글은 hwp, 워드는 docx, 엑셀은 xlsx, 파워포인트는 pptx). 여러 개면 쉼표로. 종류를 말하지 않았으면 빈 문자열"] = "",
+    folder: Annotated[str, "어느 폴더인지 말했을 때만 그 폴더의 진짜 이름. 예: 다운로드는 Downloads, 바탕화면은 바탕 화면. 말하지 않았으면 빈 문자열"] = "",
     start_date: Annotated[str, "이 날부터 고친 파일만. 예: 2025-01-01. 모르면 빈 문자열"] = "",
     end_date: Annotated[str, "이 날까지 고친 파일만. 예: 2025-12-31. 모르면 빈 문자열"] = "",
 ) -> str:
@@ -98,15 +99,18 @@ def find_files(
         return "오류: 날짜는 2026-12-21처럼 써야 함"
 
     note = ""
-    result = files.find(query, wanted, start, end)
+    result = files.find(query, wanted, start, end, folder)
     if not result["total"] and (start or end):  # 고친 날짜는 파일을 복사하면 바뀌므로, 날짜를 빼고 한 번 더
-        result = files.find(query, wanted)
+        result = files.find(query, wanted, folder=folder)
         note = "그 기간에 고친 파일은 없어서 날짜를 빼고 찾음. "
+    if not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
+        result = files.find(query, wanted)
+        note = f"{folder} 폴더에서는 못 찾아서 모든 폴더에서 찾음. "
     if not result["total"]:
         return f"{files.DEVICE_NAME}에서 이름으로 찾지 못했음" + unseen_text(result)
     found = result["files"]
     lines = [f"[{i}] {file['path']} ({file['modified']:%Y-%m-%d} 고침)" for i, file in enumerate(found, start=1)]
-    more = f", 앞의 {len(found)}개만 보여 줌" if result["total"] > len(found) else ""
+    more = f", 앞의 {len(found)}개만 보여 줌. 나머지 {result['total'] - len(found)}개에 있을 수 있으니 없다고 단정하지 않기" if result["total"] > len(found) else ""
     text = f"{note}{files.DEVICE_NAME}에서 {result['total']}개 찾음{more}\n" + "\n".join(lines) + unseen_text(result)
     return with_state(runtime, text, found_files=[{"device_id": f["device_id"], "path": f["path"]} for f in found])
 
