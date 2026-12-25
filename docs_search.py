@@ -4,13 +4,16 @@ import time
 from pathlib import Path
 
 import documents
+import files
 import readers
 from chunking import chunk_by_length
 from embedding import embed_document, top_k_search
 from keyword_search import build_keyword_index, search_keywords, split_words
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
-SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_code가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
+DOCS = BASE / "docs"  # 작업 메모 폴더
+DOCS_FILES = {"design.md"}  # 그중 search_code가 볼 것. 할 일, 옛 기록, 받은 의견은 지금 사실처럼 말할 수 있어 뺌
+CODE_LINES = 10  # search_code가 한 번에 보여 줄 줄 수
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
 README_KEYWORDS = build_keyword_index([])  # init()이 채움. 책장을 못 읽을 때 쓰는 README만의 키워드 색인
@@ -123,21 +126,44 @@ def docs_text(results, db_ok):
     return "\n\n".join(parts) or "(관련 자료 없음)"
 
 
+# search_code가 볼 파일 하나를 줄 목록으로. 막은 곳, 비밀 열쇠가 든 파일, 못 읽는 파일이면 None
+# 파일 읽기(files.read)와 같은 검사를 씀: 한쪽만 막으면 다른 쪽으로 새어 나옴
+def read_lines(path):
+    try:
+        real = files.locate(path)
+        if real is None or files.has_key(real):
+            return None
+        return real.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as error:  # 권한 없음 / utf-8이 아닌 글자 (UnicodeDecodeError는 ValueError의 한 종류)
+        print(f"  [코드 검색] {path.name} 건너뜀 ({type(error).__name__})")
+        return None
+
+
 # 프로젝트 폴더의 .md, .py에서 keyword가 들어간 줄 찾기 (책장 문서는 search_documents가 맡음)
 def search_code(keyword):
+    if not keyword.strip():  # 빈 글자는 모든 줄에 들어 있음
+        return "오류: 찾을 단어가 비어 있음"
     library = documents.library_dir().resolve()  # .env로 위치를 바꿔도 그 폴더를 뺌
-    results = []
+    results, skipped = [], 0
     for folder, dirs, names in os.walk(BASE):
         # dirs를 그 자리에서 고치면 os.walk가 빠진 폴더에는 아예 들어가지 않음
-        dirs[:] = sorted(d for d in dirs
-                         if d not in SKIP_DIRS and (Path(folder) / d).resolve() != library)
+        dirs[:] = sorted(d for d in dirs if files.can_enter(Path(folder) / d, top=False)
+                         and (Path(folder) / d).resolve() != library)
         for name in sorted(names):
             path = Path(folder) / name
-            if path.suffix not in (".md", ".py"):
-                continue  # .md, .py만 검색
-            for i, line in enumerate(path.read_text(encoding="utf-8").splitlines()):
+            if path.suffix not in (".md", ".py") or not files.can_list(path):
+                continue  # .md, .py만 검색. FILE_BLOCK에 적은 파일은 뺌
+            if DOCS in path.parents and name not in DOCS_FILES:
+                continue
+            lines = read_lines(path)
+            if lines is None:
+                skipped += 1
+                continue
+            for i, line in enumerate(lines):
                 if keyword in line:  # 이 줄에 keyword가 있으면
                     results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}")  # "파일:줄번호: 내용"
+    unseen = f" (열쇠가 들었거나 못 읽은 파일 {skipped}개는 못 봤음. 더 있을 수 있음)" if skipped else ""
     if not results:
-        return "찾지 못했음"
-    return "\n".join(results[:10])  # 너무 많으면 10개까지만
+        return "찾지 못했음" + unseen
+    more = f", 앞의 {CODE_LINES}개만 보여 줌. 나머지는 더 긴 말로 찾기 (예: def {keyword})" if len(results) > CODE_LINES else ""
+    return f"모두 {len(results)}줄 찾음{more}{unseen}\n" + "\n".join(results[:CODE_LINES])

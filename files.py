@@ -23,7 +23,8 @@ DEVICE_NAME = os.getenv("DEVICE_NAME") or f"{platform.system()} 컴퓨터"  # �
 BLOCK = [item.strip() for item in (os.getenv("FILE_BLOCK") or "").split(";") if item.strip()]  # 뺄 곳: 이름이나 전체 경로
 
 # 비밀 열쇠의 시작 표시. 파일 종류를 가리지 않고 찾으므로, 열쇠는 읽기 직전에 내용으로 알아봄
-KEY_MARK = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File")
+# [F]: 이 줄이 자기 패턴에 걸려 files.py가 열쇠 파일로 잡히지 않게
+KEY_MARK = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-[F]ile")  
 # 프로그램이 쓰는 폴더. 막는 게 아니라 찾는 데 방해돼서 건너뜀 (appdata에는 브라우저 자료도 있음)
 SKIP_DIRS = {"appdata", "node_modules", "__pycache__", "site-packages", "$recycle.bin"}
 SKIP_TOP = {"windows", "program files", "program files (x86)", "programdata", "system volume information",

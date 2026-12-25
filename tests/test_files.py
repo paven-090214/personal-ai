@@ -15,7 +15,7 @@ def test_종류를_가리지_않고_찾음(tmp_path):
 
 def test_열쇠는_이름이_아니라_내용으로_알아봄(tmp_path):
     key, memo = tmp_path / "설정.json", tmp_path / "key.txt"
-    key.write_text('{"private_key": "-----BEGIN PRIVATE KEY-----가짜"}', encoding="utf-8")
+    key.write_text('{"private_key": "-----BEGIN ' 'PRIVATE KEY-----가짜"}', encoding="utf-8")
     memo.write_text("PRIVATE KEY는 비밀 열쇠라는 뜻", encoding="utf-8")
     assert files.has_key(key)
     assert not files.has_key(memo)
@@ -37,7 +37,7 @@ def test_종류는_이름의_끝으로_좁힘(tmp_path, monkeypatch):
 
 def test_UTF16으로_저장한_열쇠도_알아봄(tmp_path):
     key = tmp_path / "key.txt"
-    key.write_text("-----BEGIN PRIVATE KEY-----가짜", encoding="utf-16")
+    key.write_text("-----BEGIN " "PRIVATE KEY-----가짜", encoding="utf-16")
     assert files.has_key(key)
 
 
