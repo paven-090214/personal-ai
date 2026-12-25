@@ -108,3 +108,38 @@ def test_말한_드라이브만_기다림(computer):
 def test_뺀_드라이브는_찾지_않음(monkeypatch):
     monkeypatch.setattr(files, "BLOCK", [files.drives()[0]])
     assert files.find_drive(files.BLOCK[0]) is None
+
+
+# 조각이 여러 개인 진짜 md 파일. 임시 폴더는 AppData 아래라 원래는 막혀서, 건너뛸 폴더를 비움
+@pytest.fixture
+def note(tmp_path, monkeypatch):
+    monkeypatch.setattr(files, "SKIP_DIRS", set())
+    path = tmp_path / "노트.md"
+    path.write_text("\n\n".join(f"{i}번 문단 " + "가" * 700 for i in range(8)), encoding="utf-8")
+    return path
+
+
+def test_안_바뀐_파일은_이어서_읽음(note):
+    first = files.read(note)
+    second = files.read(note, first["next"], first["stamp"])
+    assert not second["changed"]
+    assert "0번 문단" in first["parts"][0][1] and "0번 문단" not in second["parts"][0][1]
+
+
+def test_바뀐_파일은_처음부터_읽음(note):
+    first = files.read(note)
+    note.write_text("새로 넣은 문단\n\n" + note.read_text(encoding="utf-8"), encoding="utf-8")
+    second = files.read(note, first["next"], first["stamp"])
+    assert second["changed"] and second["stamp"] != first["stamp"]
+    assert "새로 넣은 문단" in second["parts"][0][1]
+
+
+def test_끝까지_읽은_파일은_바뀌었을_때만_다시_읽음(note, monkeypatch):
+    stamp = files.read(note)["stamp"]
+    opened = []
+    real_read = files.readers.read
+    monkeypatch.setattr(files.readers, "read", lambda path: opened.append(path) or real_read(path))
+    assert files.read(note, None, stamp) == {"status": "end"}
+    assert opened == []  # 그대로면 글을 다시 꺼내지 않음
+    note.write_text("덧붙인 글", encoding="utf-8")
+    assert files.read(note, None, stamp)["changed"]

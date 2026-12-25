@@ -1,4 +1,6 @@
+import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Annotated, NotRequired
 
@@ -172,7 +174,7 @@ class KeiState(AgentState):
     docs_text: NotRequired[str]             # 이번 질문으로 찾은 문서 조각
     found_files: NotRequired[Annotated[list, keep_last]]  # 마지막으로 찾은 파일들 [{"device_id", "path"}]
     dropped: NotRequired[Annotated[list, keep_last]]      # 이번 질문에서 빼고 찾은 조건. 비어 있지 않으면 고르기 전에 읽지 않음
-    reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total"}
+    reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total", "stamp"}
 
 
 KEEP = ("found_files", "reading")  # 다음 질문까지 가져갈 칸
@@ -268,6 +270,8 @@ def create_kei_agent():
 
 # 대화
 HISTORY = Path(__file__).with_name("history.json")  # 대화를 저장할 파일
+STATE = Path(__file__).with_name("history_state.json")  # 찾아 둔 파일과 읽던 곳(KEEP)을 저장할 파일
+STATE_VERSION = 1  # 저장하는 모양이 바뀌면 1 올림. 다르면 옛 파일을 쓰지 않음
 
 
 def init():
@@ -288,11 +292,36 @@ def load_history():
     return []
 
 
+# 임시 파일에 다 쓴 뒤 이름을 바꿈: 쓰다가 꺼져도 원래 파일은 깨지지 않음
+def save_json(path, data):
+    temp = path.with_suffix(".tmp.json")  # history.tmp.json. 이름이 history로 시작해야 git에 안 올라감
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temp, path)
+
+
 def save_history(messages):
-    HISTORY.write_text(
-        json.dumps(messages, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    save_json(HISTORY, messages)
+
+
+# 대화 기록의 지문: 기록이 한 글자라도 다르면 값이 달라짐
+def fingerprint(messages):
+    return hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+# 찾아 둔 파일과 읽던 곳을 저장. 어느 대화의 것인지 지문도 함께 남김
+def save_state(messages, kept):
+    save_json(STATE, {"version": STATE_VERSION, "history": fingerprint(messages), **kept})
+
+
+# 저장한 상태를 불러옴. 없거나 깨졌거나, 대화 기록을 지우거나 고쳤으면 빈 상태로 시작
+def load_state(messages):
+    try:
+        saved = json.loads(STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # 파일이 없음 / json이 깨짐
+        return {}
+    if saved.get("version") != STATE_VERSION or saved.get("history") != fingerprint(messages):
+        return {}
+    return {key: saved[key] for key in KEEP if key in saved}
 
 
 # 정상으로 끝났는지: 마지막이 도구 부탁 없는 AIMessage이고 글이 있어야 대답
@@ -379,7 +408,7 @@ def main():
     init()
     agent = create_kei_agent()  # DB 연결(init) 뒤에 만듦
     messages = load_history()
-    kept = {}  # 케이를 끄면 사라짐 (대화 기록과 달리 파일로 저장하지 않음)
+    kept = load_state(messages)  # 껐다 켜도 "이어서", "두 번째 거"를 알게
     while True:
         text = input("나: ")
         if text == "q":
@@ -389,6 +418,7 @@ def main():
             print("[대답 없음] 다시 물어봐 주세요.")
         else:
             save_history(messages)  # 대답이 있을 때만 바뀌니까 그때만 저장
+            save_state(messages, kept)
             print("케이:", answer)
 
 

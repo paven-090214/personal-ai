@@ -13,7 +13,7 @@ import tools
 
 OLD = {"device_id": "main", "path": "C:/옛것.md"}  # 앞에서 찾아 둔 파일
 NEW = {"device_id": "main", "path": "C:/새것.md"}  # 이번에 찾은 파일
-READING = {**OLD, "next": 4, "total": 20}  # OLD를 4번째 조각까지 읽음
+READING = {**OLD, "next": 4, "total": 20, "stamp": [1, 10]}  # OLD를 4번째 조각까지 읽음
 # files.find가 못 찾았을 때의 결과
 NOT_FOUND = {"files": [], "total": 0, "waiting": [], "refreshing": [], "failed": [], "missed": 0}
 
@@ -45,9 +45,9 @@ def test_못_찾으면_옛_목록을_비움(monkeypatch):
 def reads(monkeypatch):
     done = []
 
-    def fake_read(path, start=0):
+    def fake_read(path, start=0, stamp=None):
         done.append((path, start))
-        return {"status": "ok", "parts": [("", "글")], "next": start + 4, "total": 20}
+        return {"status": "ok", "parts": [("", "글")], "next": start + 4, "total": 20, "stamp": [1, 10], "changed": False}
 
     new = {**NEW, "size": 1, "modified": datetime(2026, 12, 25)}
     monkeypatch.setattr(files, "find", lambda *args, **kwargs: {**NOT_FOUND, "files": [new], "total": 1})
@@ -74,13 +74,13 @@ def test_파일_두_개를_함께_읽기는_됨(reads):
 
 # 파일 읽기가 늘 status로 실패하게 함
 def fail_reading(monkeypatch, status):
-    monkeypatch.setattr(files, "read", lambda path, start=0: {"status": status})
+    monkeypatch.setattr(files, "read", lambda path, start=0, stamp=None: {"status": status})
 
 
 def test_새_파일에_연결이_안_되면_그_파일을_기억함(monkeypatch):
     fail_reading(monkeypatch, "offline")
     state = run([[("read_file", {"number": 1})]], found_files=[NEW], reading=READING)
-    assert state["reading"] == {**NEW, "next": 0, "total": None}
+    assert state["reading"] == {**NEW, "next": 0, "total": None, "stamp": None}
     assert "아직 못 읽음" in chat.files_text(state)
 
 
@@ -203,8 +203,6 @@ def test_못_본_드라이브는_첫_문장에_알림(monkeypatch, reason):
     assert "D:\\" in first and "있는지 없는지 모름" in first
 
 
-
-
 def test_없는_드라이브면_찾지_않고_볼_수_있는_드라이브를_알림(monkeypatch):
     calls = []
     monkeypatch.setattr(files, "find", lambda *args, **kwargs: calls.append(args) or NOT_FOUND)
@@ -213,3 +211,20 @@ def test_없는_드라이브면_찾지_않고_볼_수_있는_드라이브를_알
     assert calls == []
     assert "볼 수 있는 드라이브: C:\\, D:\\" in state["messages"][2].text
     assert state["found_files"] == []
+
+
+# 4번째까지 읽은 파일, 끝까지 읽은 파일(None) 두 가지로 시험
+@pytest.mark.parametrize("start", [4, None])
+def test_읽던_파일이_바뀌면_처음부터_읽었다고_알림(monkeypatch, start):
+    asked = []
+
+    def fake_read(path, start=0, stamp=None):
+        asked.append((start, stamp))
+        return {"status": "ok", "parts": [("", "글")], "next": 3, "total": 21, "stamp": [2, 11], "changed": True}
+
+    monkeypatch.setattr(files, "read", fake_read)
+    state = run([[("read_more", {})]], reading={**READING, "next": start})
+    text = state["messages"][2].text
+    assert asked == [(start, [1, 10])]  # 읽던 곳과 옛 도장을 건네줌
+    assert "그사이 바뀌어서" in text and "21조각 중 1~3번째" in text
+    assert state["reading"] == {**OLD, "next": 3, "total": 21, "stamp": [2, 11]}

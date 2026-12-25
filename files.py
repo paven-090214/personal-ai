@@ -250,16 +250,26 @@ def has_key(path):
     return KEY_MARK.search(head) is not None
 
 
-# 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 읽으면 안 되는 파일이면 None
-def load(path):
+# 읽어도 되는 파일인지 보고 진짜 위치를 돌려줌. 읽으면 안 되는 곳이면 None
+def locate(path):
     given = Path(os.path.normpath(path))  # D:\ok\..\개인을 D:\개인으로 (..으로 돌아가는 것 막기)
     if not can_read(given):
         return None
     if given.anchor.upper() not in drives():
         raise FileNotFoundError(given.anchor)  # 뽑은 USB 등. 네트워크 경로도 여기서 멈춤
     real = given.resolve(strict=True)  # 링크를 따라간 진짜 위치. 없는 파일이면 FileNotFoundError
-    if not can_read(real):
-        return None
+    return real if can_read(real) else None
+
+
+# 파일의 도장: [고친 시각, 크기]. 하나라도 다르면 그사이 바뀐 파일
+# (튜플)이 아니라 [리스트]: json에 저장했다 꺼내면 리스트가 되므로, 튜플이면 안 바뀐 파일도 다르다고 나옴
+def stamp_of(real):
+    info = real.stat()
+    return [info.st_mtime_ns, info.st_size]
+
+
+# locate가 준 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 비밀 열쇠가 든 파일이면 None
+def load(real):
     if real.stat().st_size > MAX_MB * 1_000_000:
         raise ValueError(f"{MAX_MB}MB보다 큰 파일")
     if has_key(real):  # 홈서버(Tika)로 보내기 전에 막음
@@ -281,15 +291,26 @@ def take(pieces, start):
     return parts, index if index < len(pieces) else None
 
 
-# 파일을 start번 조각부터 읽음 → {"status": 결과, ...}
-# ok: 읽음 (parts, next: 다음 시작 번호, total: 전체 조각 수) / end: 더 읽을 것이 없음 / empty: 글자가 없음 (스캔한 PDF 등)
+# 파일을 start번 조각부터 읽음 → {"status": 결과, ...}. start가 None이면 끝까지 읽은 파일
+# stamp: 지난번에 읽을 때의 도장. 지금과 다르면 조각 번호가 밀렸을 수 있어 처음부터 읽음. None이면 견주지 않음
+# ok: 읽음 (parts, next: 다음 시작 번호, total: 전체 조각 수, stamp: 지금 도장, changed: 바뀌어서 처음부터 읽었는지)
+# end: 더 읽을 것이 없음 / empty: 글자가 없음 (스캔한 PDF 등)
 # missing: 파일이 없음 / blocked: 읽지 않기로 한 곳 / offline: Tika에 연결 안 됨 / failed: 그 밖의 실패 (reason)
-def read(path, start=0):
-    if start < 0:  # 파이썬에서 pieces[-1]은 마지막 조각이라, 막지 않으면 엉뚱한 곳을 읽음
+def read(path, start=0, stamp=None):
+    if start is not None and start < 0:  # 파이썬에서 pieces[-1]은 마지막 조각이라, 막지 않으면 엉뚱한 곳을 읽음
         return {"status": "failed", "reason": "시작 번호는 0부터임"}
     began = time.perf_counter()
     try:
-        pieces = load(path)
+        real = locate(path)
+        if real is None:
+            return {"status": "blocked"}
+        now = stamp_of(real)  # 글을 꺼내기 전에 봄: 꺼내는 도중에 바뀌면 다음번에 알아챔
+        changed = stamp is not None and stamp != now
+        if changed:
+            start = 0
+        elif start is None:  # 끝까지 읽었고 그대로임. 글을 다시 꺼낼 필요 없음
+            return {"status": "end"}
+        pieces = load(real)
     except FileNotFoundError:
         return {"status": "missing"}
     except requests.ConnectionError:  # OSError의 한 종류라서 아래보다 먼저 있어야 함
@@ -304,4 +325,4 @@ def read(path, start=0):
         return {"status": "end"}
     parts, following = take(pieces, start)
     print(f"  [파일] {os.path.basename(path)} {start}번부터 읽음 (전체 {len(pieces)}조각, {time.perf_counter() - began:.1f}초)")
-    return {"status": "ok", "parts": parts, "next": following, "total": len(pieces)}
+    return {"status": "ok", "parts": parts, "next": following, "total": len(pieces), "stamp": now, "changed": changed}
