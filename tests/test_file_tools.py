@@ -239,3 +239,16 @@ def test_남은_조각이_있으면_내용_뒤에도_알림(monkeypatch, followi
     after = state["messages"][2].text.split("--- 파일 내용 끝 ---")[1]
     assert notice in after
     assert bool(after) == bool(notice)  # 끝까지 읽었으면 아무것도 덧붙이지 않음
+
+
+def test_못_읽은_것은_읽은_횟수에_세지_않음(reads):
+    read = [("read_file", {"number": 1})]
+    # 목록이 비어 두 번 헛부른 뒤에 찾아도 읽을 수 있음. 정말 읽는 것은 두 번까지
+    state = run([read, read, [("find_files", {"query": "새것"})], read, read, read])
+    assert reads == [(NEW["path"], 0), (NEW["path"], 0)]
+    assert "2번까지만" in state["messages"][-2].text
+
+
+def test_찾기만_했으면_아직_읽지_않았다고_알림(reads):
+    state = run([[("find_files", {"query": "새것"})]])
+    assert "내용은 읽지 않았음" in state["messages"][2].text
