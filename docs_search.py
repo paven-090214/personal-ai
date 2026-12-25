@@ -10,7 +10,7 @@ from embedding import embed_document, top_k_search
 from keyword_search import build_keyword_index, search_keywords, split_words
 
 BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
-SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_files가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
+SKIP_DIRS = {".venv", ".git", "__pycache__"}  # search_code가 들어가지 않을 폴더 (라이브러리 코드, git 내부, 컴파일 파일)
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
 README_KEYWORDS = build_keyword_index([])  # init()이 채움. 책장을 못 읽을 때 쓰는 README만의 키워드 색인
@@ -124,7 +124,7 @@ def docs_text(results, db_ok):
 
 
 # 프로젝트 폴더의 .md, .py에서 keyword가 들어간 줄 찾기 (책장 문서는 search_documents가 맡음)
-def search_files(keyword):
+def search_code(keyword):
     library = documents.library_dir().resolve()  # .env로 위치를 바꿔도 그 폴더를 뺌
     results = []
     for folder, dirs, names in os.walk(BASE):

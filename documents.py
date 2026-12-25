@@ -15,7 +15,7 @@ def init(db):
 
 
 # library 폴더 위치: .env의 LIBRARY_DIR, 없거나 비어 있으면 프로젝트 폴더 안 library
-# ingest는 여기를 훑고, search_files는 여기를 뺌
+# ingest는 여기를 훑고, search_code는 여기를 뺌
 def library_dir():
     load_dotenv(BASE / ".env")  # connect()가 불렀는지와 상관없이 여기서 직접 불러 둠
     return Path(os.getenv("LIBRARY_DIR") or BASE / "library")

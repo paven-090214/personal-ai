@@ -1,4 +1,5 @@
 import os
+import platform
 import threading
 import time
 import unicodedata
@@ -16,6 +17,7 @@ from chunking import chunk_by_length
 # 나중에 기기마다 도우미 서버로 띄울 수 있게, 파일은 (기기 번호, 전체 경로)로 구별함
 load_dotenv(Path(__file__).resolve().parent / ".env")
 DEVICE_ID = os.getenv("DEVICE_ID") or "main"  # 기기의 번호. 한번 정하면 바꾸지 않음
+DEVICE_NAME = os.getenv("DEVICE_NAME") or f"{platform.system()} 컴퓨터"  # 케이가 부를 기기 이름. 예: 홈서버
 BLOCK = [item.strip() for item in (os.getenv("FILE_BLOCK") or "").split(";") if item.strip()]  # 뺄 곳: 이름이나 전체 경로
 
 # 찾고 읽을 수 있는 종류. 여기 없으면 목록에 안 들어감 (.env, 열쇠 파일, 그림이 저절로 빠짐)
