@@ -128,7 +128,7 @@ def files_text(state):
 # 케이가 파일을 찾을 수 있는 기기. 이름과 규칙을 한 문장에 두어야 다른 기기를 물었을 때 엉뚱한 곳을 뒤지지 않음
 def devices_text():
     name = files.DEVICE_NAME
-    return (f"find_files는 {name}만 볼 수 있다. 다른 기기에 있는 파일을 물으면 find_files를 쓰지 않고, "
+    return (f"find_files는 {name}의 드라이브 {', '.join(files.drives())}를 볼 수 있다. 다른 기기에 있는 파일을 물으면 find_files를 쓰지 않고, "
             f"그 기기는 아직 볼 수 없다고 말하고 {name}에서 찾아볼지 묻는다.")
 
 

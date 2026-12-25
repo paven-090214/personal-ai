@@ -65,6 +65,12 @@ def drives():
     return [drive for drive in found if not is_blocked(drive)]
 
 
+# 케이가 적은 드라이브 → 목록에 쓰는 이름. "d", "D:" → "D:\\". 없거나 뺀 드라이브면 None
+def find_drive(text):
+    letter = text.strip(" :\\/").lower()
+    return next((drive for drive in drives() if drive.strip(":\\/").lower() == letter), None)
+
+
 # 들어가서 훑을 폴더인지
 def can_enter(path, top):
     name = os.path.basename(path).lower()
@@ -145,12 +151,12 @@ def refresh_all():
         threading.Thread(target=refresh, args=(drive,), daemon=True).start()  # daemon: 케이를 끄면 함께 꺼짐
 
 
-# 훑기가 모두 끝날 때까지 기다림. seconds가 지나면 그만 기다림 → 다 끝났는지
-def wait(seconds):
+# 훑기가 끝날 때까지 기다림. drive를 말하면 그 드라이브만. seconds가 지나면 그만 기다림 → 다 끝났는지
+def wait(seconds, drive=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         with LOCK:
-            if not BUSY:
+            if not (BUSY & {drive} if drive else BUSY):
                 return True
         time.sleep(0.05)
     return False
@@ -170,15 +176,15 @@ def start():
     threading.Thread(target=loop, daemon=True).start()
 
 
-# 지금 있는 목록에서 조건에 맞는 파일을 모두 찾음. 이름이 똑같은 것, 파일 이름에 낱말이 많은 것, 최근에 고친 것 순
-def match(query, kinds, start, end, folder):
+# 드라이브들(roots)의 목록에서 조건에 맞는 파일을 모두 찾음. 이름이 똑같은 것, 파일 이름에 낱말이 많은 것, 최근에 고친 것 순
+def match(query, kinds, start, end, folder, roots):
     words = [simplify(word) for word in query.split()]
     places = [simplify(word) for word in folder.split()]
     whole = "".join(words)
     after = datetime.combine(start, datetime.min.time(), timeutil.KST).timestamp() if start else 0
     before = datetime.combine(end + timedelta(days=1), datetime.min.time(), timeutil.KST).timestamp() if end else float("inf")
     with LOCK:
-        lists = [one["files"] for one in LISTS.values()]  # 목록은 통째로만 바뀌므로, 꺼낸 뒤에는 잠그지 않아도 됨
+        lists = [LISTS[drive]["files"] for drive in roots if drive in LISTS]  # 목록은 통째로만 바뀌므로, 꺼낸 뒤에는 잠그지 않아도 됨
     endings = tuple(kinds or [""])  # 종류는 이름의 끝으로 견줌 (.tar.gz도 됨). ""로 끝나는지는 늘 맞음
     found = [file for files in lists for file in files]
     for word in words:  # 낱말로 먼저 줄임. 파일이 약 20만 개라, 파일마다 조건을 다 보면 6배쯤 느림
@@ -194,24 +200,30 @@ def match(query, kinds, start, end, folder):
 
 # 이름으로 파일 찾기. 낱말이 폴더와 파일 이름에 모두 있는 것
 # kinds: {".pdf"}처럼 종류를 좁힘 / start, end: 고친 날짜 범위(date, 양 끝 포함)
+# drive: 이 드라이브에서만 찾음 (find_drive가 준 이름). 못 본 곳(waiting, failed, missed)도 그 드라이브 것만 알려 줌
 # → {"files": 앞의 limit개, "total": 찾은 수,
 #    "waiting": 한 번도 못 훑은 드라이브 (하나도 못 찾았으면 다시 훑는 중인 곳도. 옛 목록으로 찾았으면 넣지 않음),
 #    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수,
 #    "kinds": 많은 종류 다섯과 그 수 [(".jpg", 1801), ...]}
-def find(query="", kinds=None, start=None, end=None, folder="", limit=10):
+def find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
     began = time.perf_counter()
-    found = match(query, kinds, start, end, folder)
+
+    def look():  # 볼 때마다 지금 있는 드라이브를 다시 물음. 뽑은 USB의 옛 목록은 보지 않음
+        now = [root for root in drives() if drive in (None, root)]
+        return now, match(query, kinds, start, end, folder, now)
+
+    now, found = look()
     if not found and time.time() - LAST_REFRESH > RETRY_SECONDS:  # 방금 생긴 파일일 수 있음
         refresh_all()
-        wait(WAIT_SECONDS)
-        found = match(query, kinds, start, end, folder)
-    now = drives()
+        wait(WAIT_SECONDS, drive)
+        now, found = look()
+    gone = [drive] if drive and drive not in now else []  # 말한 드라이브가 그사이 뽑혔으면 못 본 곳으로 알림
     with LOCK:
-        count = sum(len(one["files"]) for one in LISTS.values())
-        failed = [drive for drive in now if drive in FAILED]
-        waiting = [drive for drive in now if drive not in FAILED
-                   and (drive not in LISTS or (not found and drive in BUSY))]
-        missed = sum(one["missed"] for one in LISTS.values())
+        count = sum(len(LISTS[name]["files"]) for name in now if name in LISTS)
+        failed = gone + [root for root in now if root in FAILED]
+        waiting = [root for root in now if root not in FAILED
+                   and (root not in LISTS or (not found and root in BUSY))]
+        missed = sum(LISTS[name]["missed"] for name in now if name in LISTS)
     print(f"  [파일] {count}개 중 {len(found)}개 찾음 ({(time.perf_counter() - began) * 1000:.0f}ms)"
           + (f", 아직 훑는 중: {', '.join(waiting)}" if waiting else ""))
     files = [{"device_id": DEVICE_ID, "path": file["path"], "size": file["size"],

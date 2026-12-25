@@ -1,4 +1,8 @@
 # files.py 시험. tmp_path(시험용 임시 폴더)에 진짜 파일을 만들어 씀
+import time
+
+import pytest
+
 import files
 
 
@@ -24,7 +28,7 @@ def test_종류는_이름의_끝으로_좁힘(tmp_path, monkeypatch):
     monkeypatch.setattr(files, "LISTS", {"시험": {"files": found}})
 
     def names(kinds):
-        return {file["name"] for file in files.match("", kinds, None, None, "")}
+        return {file["name"] for file in files.match("", kinds, None, None, "", ["시험"])}
 
     assert names({".jpg"}) == {"c.jpg"}
     assert names({".tar.gz"}) == {"a.tar.gz"}
@@ -35,3 +39,62 @@ def test_UTF16으로_저장한_열쇠도_알아봄(tmp_path):
     key = tmp_path / "key.txt"
     key.write_text("-----BEGIN PRIVATE KEY-----가짜", encoding="utf-16")
     assert files.has_key(key)
+
+
+# C와 D가 있고, 목록에는 방금 뽑은 E도 남아 있는 컴퓨터. C는 훑기에 실패했고 D는 다시 훑는 중
+@pytest.fixture
+def computer(monkeypatch):
+    def one(path):
+        name = path.split("\\")[-1]
+        return {"path": path, "text": files.simplify(path), "name": files.simplify(name), "modified": 0, "size": 1}
+
+    monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
+    monkeypatch.setattr(files, "LAST_REFRESH", time.time())  # 못 찾아도 진짜 드라이브를 훑지 않게
+    monkeypatch.setattr(files, "FAILED", {"C:\\"})
+    monkeypatch.setattr(files, "BUSY", {"D:\\"})
+    monkeypatch.setattr(files, "LISTS", {"C:\\": {"files": [one("C:\\d\\과제.pdf")], "missed": 3},
+                                         "D:\\": {"files": [one("D:\\과제.pdf")], "missed": 0},
+                                         "E:\\": {"files": [one("E:\\과제.pdf")], "missed": 0}})
+
+
+def paths(result):
+    return [file["path"] for file in result["files"]]
+
+
+def test_말한_드라이브에서만_찾음(computer):
+    result = files.find("과제", drive=files.find_drive("d"))
+    assert paths(result) == ["D:\\과제.pdf"]
+    assert result["failed"] == [] and result["missed"] == 0  # C의 문제는 알리지 않음
+
+
+def test_뽑은_드라이브의_옛_목록은_보지_않음(computer):
+    assert paths(files.find("과제")) == ["C:\\d\\과제.pdf", "D:\\과제.pdf"]
+    assert files.find_drive("E") is None
+
+
+def test_말한_드라이브가_뽑혔으면_못_봤다고_함(computer):
+    result = files.find("과제", drive="E:\\")
+    assert paths(result) == []
+    assert result["failed"] == ["E:\\"]  # 없다가 아니라 못 봤다고 말하게
+
+
+def test_기다리는_동안_뽑혀도_못_봤다고_함(computer, monkeypatch):
+    monkeypatch.setattr(files, "LAST_REFRESH", 0)  # 못 찾으면 새로 훑고 기다리게
+    monkeypatch.setattr(files, "refresh_all", lambda: None)
+    monkeypatch.setattr(files, "wait", lambda seconds, drive: monkeypatch.setattr(files, "drives", lambda: ["C:\\"]))
+    result = files.find("없는파일", drive="D:\\")
+    assert result["failed"] == ["D:\\"] and result["waiting"] == []
+
+
+def test_다시_훑는_중이면_없다고_하지_않음(computer):
+    assert files.find("없는파일", drive="D:\\")["waiting"] == ["D:\\"]
+
+
+def test_말한_드라이브만_기다림(computer):
+    assert files.wait(0.1, "C:\\")  # D를 훑는 중이어도 바로 끝남
+    assert not files.wait(0.1, "D:\\")
+
+
+def test_뺀_드라이브는_찾지_않음(monkeypatch):
+    monkeypatch.setattr(files, "BLOCK", [files.drives()[0]])
+    assert files.find_drive(files.BLOCK[0]) is None

@@ -109,19 +109,20 @@ def test_많이_찾으면_종류별_개수를_알림(reads, monkeypatch):
     assert ".jpg 1801개, .png 16개" in state["messages"][2].text
 
 
-# "D 폴더의 포토샵 파일": 이름만 빼고 다시 찾고, 폴더와 종류는 지킴. 읽지는 않음
+# "D 드라이브 그림 폴더의 포토샵 파일": 이름만 빼고 다시 찾고, 종류·폴더·드라이브는 지킴. 읽지는 않음
 def test_이름과_종류로_못_찾으면_이름을_빼고_찾음(reads, monkeypatch):
     calls = []
 
-    def fake_find(query="", kinds=None, start=None, end=None, folder="", limit=10):
-        calls.append((query, kinds, folder))
+    def fake_find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
+        calls.append((query, kinds, folder, drive))
         if query:
             return NOT_FOUND
         return {**NOT_FOUND, "files": [{**NEW, "size": 1, "modified": datetime(2026, 12, 25)}], "total": 1}
 
+    monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
     monkeypatch.setattr(files, "find", fake_find)
-    state = run([[("find_files", {"query": "포토샵", "kinds": "psd", "folder": "D:"})]])
-    assert calls[-1] == ("", {".psd"}, "D:")
+    state = run([[("find_files", {"query": "포토샵", "kinds": "psd", "folder": "그림", "drive": "D"})]])
+    assert calls[-1] == ("", {".psd"}, "그림", "D:\\")
     assert "'포토샵'이 이름에 든 파일은 0개" in state["messages"][2].text
     assert state["found_files"] == [NEW]
     assert reads == []
@@ -132,4 +133,31 @@ def test_종류를_말하지_않으면_이름을_빼지_않음(monkeypatch):
     monkeypatch.setattr(files, "find", lambda query="", *args, **kwargs: calls.append(query) or NOT_FOUND)
     state = run([[("find_files", {"query": "졸업사진"})]])
     assert calls == ["졸업사진"]
+    assert state["found_files"] == []
+
+
+# D에는 없고 다른 드라이브에 3개 있을 때
+def test_다시_찾을_때도_드라이브를_지키고_다른_곳은_개수만_알림(monkeypatch):
+    calls = []
+
+    def fake_find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
+        calls.append(drive)
+        return NOT_FOUND if drive else {**NOT_FOUND, "total": 3}
+
+    monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
+    monkeypatch.setattr(files, "find", fake_find)
+    state = run([[("find_files", {"query": "과제", "kinds": "pdf", "drive": "D", "folder": "학교", "start_date": "2026-12-01"})]])
+    assert calls.count(None) == 1  # 개수를 셀 때 한 번만 모든 드라이브를 봄
+    assert calls.count("D:\\") == 3  # 말한 그대로, 날짜 빼고, 폴더 빼고
+    assert "다른 드라이브에는 3개 있음" in state["messages"][2].text
+    assert state["found_files"] == []
+
+
+def test_없는_드라이브면_찾지_않고_볼_수_있는_드라이브를_알림(monkeypatch):
+    calls = []
+    monkeypatch.setattr(files, "find", lambda *args, **kwargs: calls.append(args) or NOT_FOUND)
+    monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
+    state = run([[("find_files", {"query": "과제", "drive": "E"})]], found_files=[OLD])
+    assert calls == []
+    assert "볼 수 있는 드라이브: C:\\, D:\\" in state["messages"][2].text
     assert state["found_files"] == []

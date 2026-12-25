@@ -98,6 +98,7 @@ def find_files(
     query: Annotated[str, "파일이나 폴더 이름에 들어 있을 낱말만. 예: 운영체제 과제"] = "",
     kinds: Annotated[str, "파일 종류를 확장자로. 말로 하면 바꿔 적는다 (한글은 hwp,hwpx / 워드는 doc,docx / 엑셀은 xls,xlsx / 파워포인트나 ppt는 ppt,pptx / 그림은 jpg,jpeg,png,webp). 여러 개면 쉼표로. 종류를 말하지 않았으면 빈 문자열"] = "",
     folder: Annotated[str, "어느 폴더인지 말했을 때만 그 폴더의 진짜 이름. 예: 다운로드는 Downloads, 바탕화면은 바탕 화면. 말하지 않았으면 빈 문자열"] = "",
+    drive: Annotated[str, "어느 드라이브인지 말했을 때만, 볼 수 없는 드라이브여도 말한 글자 그대로. 예: D 드라이브는 D. 말하지 않았으면 빈 문자열"] = "",
     start_date: Annotated[str, "이 날부터 고친 파일만. 예: 2025-01-01. 모르면 빈 문자열"] = "",
     end_date: Annotated[str, "이 날까지 고친 파일만. 예: 2025-12-31. 모르면 빈 문자열"] = "",
 ) -> str:
@@ -111,21 +112,30 @@ def find_files(
     except ValueError:
         return "오류: 날짜는 2026-12-21처럼 써야 함"
 
+    only_drive = files.find_drive(drive) if drive.strip() else None
+    if drive.strip() and not only_drive:
+        text = f"{drive} 드라이브는 연결되지 않았거나 보지 않기로 정한 곳임. 볼 수 있는 드라이브: {', '.join(files.drives())}"
+        return with_state(runtime, text, found_files=[])
+    where = f"{files.DEVICE_NAME}의 {only_drive}" if only_drive else files.DEVICE_NAME
+
+    # 못 찾으면 조건을 하나씩 빼고 다시 찾음. 드라이브는 빼지 않음
     note = ""
-    result = files.find(query, wanted, start, end, folder)
+    result = files.find(query, wanted, start, end, folder, only_drive)
     if not result["total"] and (start or end):  # 고친 날짜는 파일을 복사하면 바뀌므로, 날짜를 빼고 한 번 더
-        result = files.find(query, wanted, folder=folder)
+        result = files.find(query, wanted, folder=folder, drive=only_drive)
         note = "그 기간에 고친 파일은 없어서 날짜를 빼고 찾음. "
     if not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
-        result = files.find(query, wanted)
+        result = files.find(query, wanted, drive=only_drive)
         note = f"{folder} 폴더에서는 못 찾아서 모든 폴더에서 찾음. "
-    if not result["total"] and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
-        result = files.find("", wanted, start, end, folder)
+    others = files.find(query, wanted)["total"] if only_drive and not result["total"] else 0
+    if not result["total"] and not others and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
+        result = files.find("", wanted, start, end, folder, only_drive)
         note = (f"'{query}'이 이름에 든 파일은 0개. 아래는 이름을 빼고 종류로만 찾은 다른 후보라, "
                 "선생님이 고르기 전에는 읽지 않기. ")
     if not result["total"]:
         only = f" (종류가 {', '.join(sorted(wanted))}인 것만 찾음)" if wanted else ""
-        text = f"{files.DEVICE_NAME}에서 이름으로 찾지 못했음{only}" + unseen_text(result)
+        elsewhere = f". 다른 드라이브에는 {others}개 있음 (그 드라이브에서만 찾으라고 했으면 이 말은 하지 않기. 원하면 drive를 비우고 다시 찾기)" if others else ""
+        text = f"{where}에서 이름으로 찾지 못했음{only}{elsewhere}" + unseen_text(result)
         return with_state(runtime, text, found_files=[])  # 옛 목록이 남으면 "첫 번째 거"에 엉뚱한 파일을 읽음
     found = result["files"]
     lines = [f"[{i}] {file['path']} ({file['modified']:%Y-%m-%d} 고침)" for i, file in enumerate(found, start=1)]
@@ -134,7 +144,7 @@ def find_files(
         counts = ", ".join(f"{kind} {count}개" for kind, count in result["kinds"])
         more = (f", 앞의 {len(found)}개만 보여 줌. 나머지 {result['total'] - len(found)}개에 있을 수 있으니 없다고 단정하지 않기. "
                 f"많은 종류: {counts} (kinds로 좁힐 수 있음)")
-    text = f"{note}{files.DEVICE_NAME}에서 {result['total']}개 찾음{more}\n" + "\n".join(lines) + unseen_text(result)
+    text = f"{note}{where}에서 {result['total']}개 찾음{more}\n" + "\n".join(lines) + unseen_text(result)
     return with_state(runtime, text, found_files=[{"device_id": f["device_id"], "path": f["path"]} for f in found])
 
 
