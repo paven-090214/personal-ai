@@ -200,6 +200,9 @@ def kei_prompt(request):
 HISTORY_TURNS = 10  # 이번 질문 앞의 예전 대화를 모델에 몇 번(질문과 대답 한 쌍)까지 보낼지
 # 한 번 물을 때 모델에게 묻는 최대 횟수 (도구 5번 + 마지막 대답 1번). 끝없이 도는 것 막기
 MAX_ROUNDS = 6
+# 모델이 한 번에 만들 수 있는 최대 토큰 수 (생각 + 대답). 끝없이 쓰는 것 막기
+# 12-25까지 2,365번 중 보통은 길어야 3,800, 끝없이 쓴 10번은 모두 7,000이 넘었음
+MAX_TOKENS = 4096
 
 # 모델 부를 때마다: 보낼 메시지만 자름 (state의 messages는 그대로)
 @wrap_model_call # 모델을 부르는 일을 감싸는 미들웨어
@@ -249,7 +252,7 @@ tool_errors = ToolErrorMiddleware(on_error=tool_error_text)
 # 케이 에이전트: 모델 + 도구 + 미들웨어 (앞에 있는 미들웨어가 바깥을 감쌈)
 def create_kei_agent():
     return create_agent(
-        llm.create_chat_model(reasoning=True),  # 예전 think=True와 같게
+        llm.create_chat_model(reasoning=True, num_predict=MAX_TOKENS),  # 예전 think=True와 같게
         tools=tools.ALL,
         middleware=[
             prepare_question,  # 질문마다: 임베딩 + 문서 검색 → state
@@ -293,8 +296,12 @@ def save_history(messages):
 
 
 # 정상으로 끝났는지: 마지막이 도구 부탁 없는 AIMessage이고 글이 있어야 대답
+# 길이가 다 차서 끊긴 글은 대답이 아님. 기록에 남으면 말만 하고 도구를 안 부르는 것을 흉내 냄
 def final_answer(state):
     last = state["messages"][-1] if state else None
+    if isinstance(last, AIMessage) and last.response_metadata.get("done_reason") == "length":  # 다 말하고 끝나면 stop
+        print("  [끊김] 글이 너무 길어져서 끝까지 못 만들었어요.")
+        return None
     if isinstance(last, AIMessage) and not last.tool_calls and last.text.strip():
         return str(last.text)
     return None
