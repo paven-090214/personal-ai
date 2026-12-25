@@ -114,8 +114,8 @@ def refresh(drive):
     try:
         start = time.perf_counter()
         files, missed = scan(drive)
-        if drive in drives():  # 훑는 사이에 뽑은 USB면 넣지 않음
-            with LOCK:
+        with LOCK:
+            if drive in drives():  # 훑는 사이에 뽑은 USB면 넣지 않음. 확인과 넣기를 한 잠금 안에서
                 LISTS[drive] = {"files": files, "missed": missed, "at": time.time(), "seconds": time.perf_counter() - start}
                 FAILED.discard(drive)
     except OSError as error:
@@ -183,7 +183,9 @@ def match(query, kinds, start, end):
 
 # 이름으로 파일 찾기. 낱말이 폴더와 파일 이름에 모두 있는 것
 # kinds: {".pdf"}처럼 종류를 좁힘 / start, end: 고친 날짜 범위(date, 양 끝 포함)
-# → {"files": 앞의 limit개, "total": 찾은 수, "waiting": 아직 다 못 훑은 드라이브}
+# → {"files": 앞의 limit개, "total": 찾은 수,
+#    "waiting": 한 번도 못 훑은 드라이브 (하나도 못 찾았으면 다시 훑는 중인 곳도. 옛 목록으로 찾았으면 넣지 않음),
+#    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수}
 def find(query="", kinds=None, start=None, end=None, limit=10):
     began = time.perf_counter()
     found = match(query, kinds, start, end)
