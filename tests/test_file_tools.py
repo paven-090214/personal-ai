@@ -228,3 +228,14 @@ def test_읽던_파일이_바뀌면_처음부터_읽었다고_알림(monkeypatch
     assert asked == [(start, [1, 10])]  # 읽던 곳과 옛 도장을 건네줌
     assert "그사이 바뀌어서" in text and "21조각 중 1~3번째" in text
     assert state["reading"] == {**OLD, "next": 3, "total": 21, "stamp": [2, 11]}
+
+
+# following: 다음 시작 번호. 20조각 중 8번째까지 읽음, 끝까지 읽음(None)
+@pytest.mark.parametrize("following, notice", [(8, "20조각 중 8번째까지 읽었고 12조각 남음"), (None, "")])
+def test_남은_조각이_있으면_내용_뒤에도_알림(monkeypatch, following, notice):
+    result = {"status": "ok", "parts": [("", "글")], "next": following, "total": 20, "stamp": [1, 10], "changed": False}
+    monkeypatch.setattr(files, "read", lambda path, start=0, stamp=None: result)
+    state = run([[("read_more", {})]], reading=READING)
+    after = state["messages"][2].text.split("--- 파일 내용 끝 ---")[1]
+    assert notice in after
+    assert bool(after) == bool(notice)  # 끝까지 읽었으면 아무것도 덧붙이지 않음
