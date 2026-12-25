@@ -80,12 +80,27 @@ def parse_kinds(text):
     return {"." + name for name in names if name}
 
 
-# 못 본 곳이 있으면 덧붙일 말 (없는 파일이라고 잘못 말하지 않게)
+# 못 찾았는데 아직 못 본 드라이브가 있으면 글 맨 앞에 적을 말
+# 맨 뒤에 적으면 케이가 빼먹고 없다고만 함 (진짜 모델이 사실대로 전한 횟수: 뒤에 2/12, 앞에 12/12)
+def unknown_text(result):
+    text = ""
+    if result["waiting"]:
+        text += (f"{', '.join(result['waiting'])}를 아직 다 못 훑어서 파일이 있는지 없는지 모름. "
+                 "없다고 말하지 말고, 조금 뒤에 다시 물어봐 달라고 하기. ")
+    if result["failed"]:
+        text += f"{', '.join(result['failed'])}를 열지 못해서 파일이 있는지 없는지 모름. 없다고 말하지 않기. "
+    return text
+
+
+# 글 맨 뒤에 덧붙일 말. 하나라도 찾았으면 못 본 드라이브도 여기에 적음
 def unseen_text(result):
     notes = []
-    if result["waiting"]:
+    if result["refreshing"]:
+        notes.append(f"{', '.join(result['refreshing'])}는 새로 훑는 중이라 조금 전 목록에서 찾음. "
+                     "방금 생기거나 옮긴 파일은 조금 뒤에 다시 찾으면 나올 수 있음")
+    if result["total"] and result["waiting"]:
         notes.append(f"아직 다 못 훑은 드라이브: {', '.join(result['waiting'])}. 조금 뒤에 다시 찾으면 나올 수 있음")
-    if result["failed"]:
+    if result["total"] and result["failed"]:
         notes.append(f"열지 못한 드라이브: {', '.join(result['failed'])}. 거기에 있는지는 모름")
     if not result["total"] and result["missed"]:
         notes.append(f"권한이 없어 못 연 폴더 {result['missed']}곳은 빼고 찾음")
@@ -110,7 +125,9 @@ def find_files(
         start = schedule.parse(start_date)[0] if start_date else None
         end = schedule.parse(end_date)[0] if end_date else None
     except ValueError:
-        return "오류: 날짜는 2026-12-21처럼 써야 함"
+        return with_state(runtime, "오류: 날짜는 2026-12-21처럼 써야 함", found_files=[])
+    if start and end and end < start:
+        return with_state(runtime, "오류: 끝 날짜가 시작 날짜보다 앞임", found_files=[])
 
     only_drive = files.find_drive(drive) if drive.strip() else None
     if drive.strip() and not only_drive:
@@ -120,21 +137,27 @@ def find_files(
 
     # 못 찾으면 조건을 하나씩 빼고 다시 찾음. 드라이브는 빼지 않음
     dropped = []  # 빼고 찾은 조건
+    tried = []  # 조건을 빼고 찾아본 것 모두. 끝까지 못 찾았을 때 알려 줌
+    can_drop = query.strip() or wanted  # 이름도 종류도 없으면 날짜와 폴더를 빼지 않음. 빼면 PC의 모든 파일이 나옴
     result = files.find(query, wanted, start, end, folder, only_drive)
-    if not result["total"] and (start or end):  # 고친 날짜는 파일을 복사하면 바뀌므로, 날짜를 빼고 한 번 더
+    if can_drop and not result["total"] and (start or end):  # 고친 날짜는 파일을 복사하면 바뀌므로, 날짜를 빼고 한 번 더
         result = files.find(query, wanted, folder=folder, drive=only_drive)
         dropped.append("날짜")
-    if not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
+        tried.append("날짜")
+    if can_drop and not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
         result = files.find(query, wanted, drive=only_drive)
         dropped.append("폴더")
+        tried.append("·".join(dropped))  # 날짜도 뺐으면 "날짜·폴더"
     unseen = [root for root in files.drives() if root != only_drive] if only_drive and not result["total"] else []
     elsewhere = f"다른 드라이브({', '.join(unseen)})는 안 봤음. 거기도 찾아볼지 묻기. " if unseen else ""
     if not result["total"] and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
         result = files.find("", wanted, start, end, folder, only_drive)
         dropped = ["이름"]  # 날짜와 폴더는 다시 넣고 찾았으므로 이름만 남김
+        tried.append("이름")
     if not result["total"]:
         only = f" (종류가 {', '.join(sorted(wanted))}인 것만 찾음)" if wanted else ""
-        text = f"{where}에서 이름으로 찾지 못했음{only}. {elsewhere}" + unseen_text(result)
+        again = f"{' / '.join(tried)} 조건을 빼고 다시 찾아봐도 0개. " if tried else ""
+        text = f"{unknown_text(result)}{where}에서 말한 조건에 맞는 파일을 찾지 못했음{only}. {again}{elsewhere}" + unseen_text(result)
         return with_state(runtime, text, found_files=[])  # 옛 목록이 남으면 "첫 번째 거"에 엉뚱한 파일을 읽음
     note = ""
     if dropped:

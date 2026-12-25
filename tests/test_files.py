@@ -86,8 +86,18 @@ def test_기다리는_동안_뽑혀도_못_봤다고_함(computer, monkeypatch):
     assert result["failed"] == ["D:\\"] and result["waiting"] == []
 
 
-def test_다시_훑는_중이면_없다고_하지_않음(computer):
-    assert files.find("없는파일", drive="D:\\")["waiting"] == ["D:\\"]
+def test_새로_훑는_중이면_못_찾았을_때만_알림(computer):
+    result = files.find("없는파일", drive="D:\\")
+    assert result["refreshing"] == ["D:\\"] and result["waiting"] == []
+    assert files.find("과제", drive="D:\\")["refreshing"] == []
+
+
+# 케이를 막 켜서 C의 목록만 있고 D는 처음 훑는 중일 때
+def test_목록이_없는_드라이브는_늘_알림(computer, monkeypatch):
+    monkeypatch.delitem(files.LISTS, "D:\\")
+    for query in ("과제", "없는파일"):  # C에서 찾았을 때와 못 찾았을 때
+        result = files.find(query)
+        assert result["waiting"] == ["D:\\"] and result["refreshing"] == []
 
 
 def test_말한_드라이브만_기다림(computer):

@@ -202,7 +202,8 @@ def match(query, kinds, start, end, folder, roots):
 # kinds: {".pdf"}처럼 종류를 좁힘 / start, end: 고친 날짜 범위(date, 양 끝 포함)
 # drive: 이 드라이브에서만 찾음 (find_drive가 준 이름). 못 본 곳(waiting, failed, missed)도 그 드라이브 것만 알려 줌
 # → {"files": 앞의 limit개, "total": 찾은 수,
-#    "waiting": 한 번도 못 훑은 드라이브 (하나도 못 찾았으면 다시 훑는 중인 곳도. 옛 목록으로 찾았으면 넣지 않음),
+#    "waiting": 한 번도 못 훑어 목록이 없는 드라이브. 파일이 있는지 없는지 모름
+#    "refreshing": 옛 목록에는 없었고 지금 새로 훑는 중인 드라이브 (하나라도 찾았으면 넣지 않음),
 #    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수,
 #    "kinds": 많은 종류 다섯과 그 수 [(".jpg", 1801), ...]}
 def find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
@@ -221,14 +222,16 @@ def find(query="", kinds=None, start=None, end=None, folder="", drive=None, limi
     with LOCK:
         count = sum(len(LISTS[name]["files"]) for name in now if name in LISTS)
         failed = gone + [root for root in now if root in FAILED]
-        waiting = [root for root in now if root not in FAILED
-                   and (root not in LISTS or (not found and root in BUSY))]
+        waiting = [root for root in now if root not in FAILED and root not in LISTS]
+        refreshing = [root for root in now if root not in FAILED and root in LISTS and root in BUSY and not found]
         missed = sum(LISTS[name]["missed"] for name in now if name in LISTS)
     print(f"  [파일] {count}개 중 {len(found)}개 찾음 ({(time.perf_counter() - began) * 1000:.0f}ms)"
-          + (f", 아직 훑는 중: {', '.join(waiting)}" if waiting else ""))
+          + (f", 아직 목록이 없음: {', '.join(waiting)}" if waiting else "")
+          + (f", 새로 훑는 중: {', '.join(refreshing)}" if refreshing else ""))
     files = [{"device_id": DEVICE_ID, "path": file["path"], "size": file["size"],
               "modified": datetime.fromtimestamp(file["modified"], timeutil.KST)} for file in found[:limit]]
-    return {"files": files, "total": len(found), "waiting": waiting, "failed": failed, "missed": missed,
+    return {"files": files, "total": len(found), "waiting": waiting, "refreshing": refreshing,
+            "failed": failed, "missed": missed,
             "kinds": Counter(kind_of(file["path"]) or "확장자 없음" for file in found).most_common(5)}
 
 

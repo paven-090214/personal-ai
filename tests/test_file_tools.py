@@ -14,7 +14,8 @@ import tools
 OLD = {"device_id": "main", "path": "C:/옛것.md"}  # 앞에서 찾아 둔 파일
 NEW = {"device_id": "main", "path": "C:/새것.md"}  # 이번에 찾은 파일
 READING = {**OLD, "next": 4, "total": 20}  # OLD를 4번째 조각까지 읽음
-NOT_FOUND = {"files": [], "total": 0, "waiting": [], "failed": [], "missed": 0}  # files.find가 못 찾았을 때의 결과
+# files.find가 못 찾았을 때의 결과
+NOT_FOUND = {"files": [], "total": 0, "waiting": [], "refreshing": [], "failed": [], "missed": 0}
 
 
 # 가짜 모델: 생각하지 않고, 적어 둔 대답을 차례대로 내놓음
@@ -150,6 +151,7 @@ def test_말한_드라이브에_없으면_다른_곳은_안_봤다고_알림(mon
     state = run([[("find_files", {"query": "과제", "kinds": "pdf", "drive": "D", "folder": "학교", "start_date": "2026-12-01"})]])
     assert calls == ["D:\\"] * 4  # 말한 그대로, 날짜 빼고, 폴더 빼고, 이름 빼고
     assert "다른 드라이브(C:\\)는 안 봤음" in state["messages"][2].text
+    assert "날짜 / 날짜·폴더 / 이름 조건을 빼고 다시 찾아봐도 0개" in state["messages"][2].text
     assert state["found_files"] == []
 
 
@@ -174,6 +176,33 @@ def test_조건을_빼고_찾은_후보는_다음_질문에서만_읽음(reads, 
     # 다음 질문: KEEP에 있는 칸만 가져감
     run([read], **{key: state[key] for key in chat.KEEP if key in state})
     assert reads == [(NEW["path"], 0)]
+
+
+def test_이름과_종류를_말하지_않으면_조건을_빼지_않음(monkeypatch):
+    calls = []
+    monkeypatch.setattr(files, "find", lambda *args, **kwargs: calls.append(args) or NOT_FOUND)
+    run([[("find_files", {"folder": "없는폴더", "start_date": "2026-12-01"})]])
+    assert len(calls) == 1  # 말한 그대로 한 번만. 빼고 찾으면 PC의 모든 파일이 나옴
+
+
+# 없는 날짜, 앞뒤가 바뀐 날짜
+@pytest.mark.parametrize("start, end", [("2026-13-40", ""), ("2026-12-31", "2026-01-01")])
+def test_날짜가_틀리면_옛_파일을_읽지_않음(reads, start, end):
+    state = run([[("find_files", {"query": "새것", "start_date": start, "end_date": end})],
+                 [("read_file", {"number": 1})]], found_files=[OLD])
+    assert state["messages"][2].text.startswith("오류")
+    assert reads == []
+
+
+# 맨 뒤에 적으면 케이가 빼먹고 없다고만 함
+@pytest.mark.parametrize("reason", ["waiting", "failed"])
+def test_못_본_드라이브는_첫_문장에_알림(monkeypatch, reason):
+    monkeypatch.setattr(files, "find", lambda *args, **kwargs: {**NOT_FOUND, reason: ["D:\\"]})
+    state = run([[("find_files", {"query": "과제"})]])
+    first = state["messages"][2].text.split(". ")[0]
+    assert "D:\\" in first and "있는지 없는지 모름" in first
+
+
 
 
 def test_없는_드라이브면_찾지_않고_볼_수_있는_드라이브를_알림(monkeypatch):
