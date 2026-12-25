@@ -74,10 +74,10 @@ def must_wait(calls, call_id):
     return len(names) > 1 and set(names) != {"read_file"}
 
 
-# "ppt, hwp" → {".ppt", ".pptx", ".hwp", ".hwpx"}. 옛 종류와 새 종류(끝에 x)를 함께 찾음
+# "jpg, .PAK" → {".jpg", ".pak"}. 케이가 말한 그대로 씀 (ppt와 pptx를 함께 찾을지는 케이가 정함)
 def parse_kinds(text):
-    names = {"." + name.strip(" .").lower().rstrip("x") for name in text.split(",") if name.strip(" .")}
-    return {kind for kind in files.KINDS if kind.rstrip("x") in names}
+    names = [files.simplify(name).strip(".") for name in text.split(",")]
+    return {"." + name for name in names if name}
 
 
 # 못 본 곳이 있으면 덧붙일 말 (없는 파일이라고 잘못 말하지 않게)
@@ -96,7 +96,7 @@ def unseen_text(result):
 def find_files(
     runtime: ToolRuntime,
     query: Annotated[str, "파일이나 폴더 이름에 들어 있을 낱말만. 예: 운영체제 과제"] = "",
-    kinds: Annotated[str, "파일 종류를 확장자로. 말로 하면 바꿔 적는다 (한글은 hwp, 워드는 docx, 엑셀은 xlsx, 파워포인트는 pptx). 여러 개면 쉼표로. 종류를 말하지 않았으면 빈 문자열"] = "",
+    kinds: Annotated[str, "파일 종류를 확장자로. 말로 하면 바꿔 적는다 (한글은 hwp,hwpx / 워드는 doc,docx / 엑셀은 xls,xlsx / 파워포인트나 ppt는 ppt,pptx / 그림은 jpg,jpeg,png,webp). 여러 개면 쉼표로. 종류를 말하지 않았으면 빈 문자열"] = "",
     folder: Annotated[str, "어느 폴더인지 말했을 때만 그 폴더의 진짜 이름. 예: 다운로드는 Downloads, 바탕화면은 바탕 화면. 말하지 않았으면 빈 문자열"] = "",
     start_date: Annotated[str, "이 날부터 고친 파일만. 예: 2025-01-01. 모르면 빈 문자열"] = "",
     end_date: Annotated[str, "이 날까지 고친 파일만. 예: 2025-12-31. 모르면 빈 문자열"] = "",
@@ -105,8 +105,6 @@ def find_files(
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
     wanted = parse_kinds(kinds)
-    if kinds.strip() and not wanted:
-        return f"오류: 읽을 수 없는 종류임 ({kinds}). 읽을 수 있는 종류: {', '.join(sorted(files.KINDS))}"
     try:
         start = schedule.parse(start_date)[0] if start_date else None
         end = schedule.parse(end_date)[0] if end_date else None
@@ -122,11 +120,16 @@ def find_files(
         result = files.find(query, wanted)
         note = f"{folder} 폴더에서는 못 찾아서 모든 폴더에서 찾음. "
     if not result["total"]:
-        text = f"{files.DEVICE_NAME}에서 이름으로 찾지 못했음" + unseen_text(result)
+        only = f" (종류가 {', '.join(sorted(wanted))}인 것만 찾음)" if wanted else ""
+        text = f"{files.DEVICE_NAME}에서 이름으로 찾지 못했음{only}" + unseen_text(result)
         return with_state(runtime, text, found_files=[])  # 옛 목록이 남으면 "첫 번째 거"에 엉뚱한 파일을 읽음
     found = result["files"]
     lines = [f"[{i}] {file['path']} ({file['modified']:%Y-%m-%d} 고침)" for i, file in enumerate(found, start=1)]
-    more = f", 앞의 {len(found)}개만 보여 줌. 나머지 {result['total'] - len(found)}개에 있을 수 있으니 없다고 단정하지 않기" if result["total"] > len(found) else ""
+    more = ""
+    if result["total"] > len(found):
+        counts = ", ".join(f"{kind} {count}개" for kind, count in result["kinds"])
+        more = (f", 앞의 {len(found)}개만 보여 줌. 나머지 {result['total'] - len(found)}개에 있을 수 있으니 없다고 단정하지 않기. "
+                f"많은 종류: {counts} (kinds로 좁힐 수 있음)")
     text = f"{note}{files.DEVICE_NAME}에서 {result['total']}개 찾음{more}\n" + "\n".join(lines) + unseen_text(result)
     return with_state(runtime, text, found_files=[{"device_id": f["device_id"], "path": f["path"]} for f in found])
 
@@ -134,9 +137,9 @@ def find_files(
 READS_PER_QUESTION = 2  # 질문 하나에서 읽는 횟수. 한 번이 약 3,000자라, 더 읽으면 모델이 볼 수 있는 양(NUM_CTX)을 넘을 수 있음
 READ_ERRORS = {  # files.read의 결과 중 못 읽은 것 → 모델에게 줄 글
     "end": "더 읽을 부분이 없음. 끝까지 읽었음",
-    "empty": "파일에 글자가 없음. 그림이나 스캔한 문서일 수 있음",
+    "empty": "글자를 꺼내지 못함. 그림, 소리, 프로그램 파일이거나 스캔한 문서일 수 있음. 파일은 있음",
     "missing": "파일이 그 자리에 없음. 옮기거나 지웠을 수 있음. find_files로 다시 찾기",
-    "blocked": "읽지 않기로 정한 곳의 파일이라 읽지 않음",
+    "blocked": "읽지 않기로 정한 곳의 파일이거나 비밀 열쇠가 든 파일이라 읽지 않음",
     "offline": "문서를 읽는 서버(Tika)에 연결할 수 없어 지금은 못 읽음. 파일은 있음",
 }
 

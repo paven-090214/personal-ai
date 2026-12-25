@@ -1,8 +1,10 @@
 import os
 import platform
+import re
 import threading
 import time
 import unicodedata
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -20,11 +22,8 @@ DEVICE_ID = os.getenv("DEVICE_ID") or "main"  # 기기의 번호. 한번 정하�
 DEVICE_NAME = os.getenv("DEVICE_NAME") or f"{platform.system()} 컴퓨터"  # 케이가 부를 기기 이름. 예: 홈서버
 BLOCK = [item.strip() for item in (os.getenv("FILE_BLOCK") or "").split(";") if item.strip()]  # 뺄 곳: 이름이나 전체 경로
 
-# 찾고 읽을 수 있는 종류. 여기 없으면 목록에 안 들어감 (.env, 열쇠 파일, 그림이 저절로 빠짐)
-KINDS = {
-    ".md", ".txt", ".pdf", ".hwp", ".hwpx", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv", ".html",
-    ".py", ".c", ".h", ".cpp", ".java", ".kt", ".js", ".ts", ".css", ".sql", ".ipynb",
-}
+# 비밀 열쇠의 시작 표시. 파일 종류를 가리지 않고 찾으므로, 열쇠는 읽기 직전에 내용으로 알아봄
+KEY_MARK = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY|PuTTY-User-Key-File")
 # 프로그램이 쓰는 폴더. 막는 게 아니라 찾는 데 방해돼서 건너뜀 (appdata에는 브라우저 자료도 있음)
 SKIP_DIRS = {"appdata", "node_modules", "__pycache__", "site-packages", "$recycle.bin"}
 SKIP_TOP = {"windows", "program files", "program files (x86)", "programdata", "system volume information",
@@ -72,11 +71,14 @@ def can_enter(path, top):
     return not (name.startswith(".") or name in SKIP_DIRS or (top and name in SKIP_TOP) or is_blocked(path))
 
 
-# 목록에 넣을 파일인지
+# 목록에 넣을 파일인지. 종류는 가리지 않음. 점으로 시작하는 것(.env 등)과 ~$(Office 임시 파일)는 뺌
 def can_list(path):
-    name = os.path.basename(path)
-    return (os.path.splitext(name)[1].lower() in KINDS
-            and not name.startswith(("~$", ".")) and not is_blocked(path))  # ~$: Office 임시 파일
+    return not os.path.basename(path).startswith(("~$", ".")) and not is_blocked(path)
+
+
+# 파일 종류: "과제.PDF" → ".pdf". 없으면 ""
+def kind_of(path):
+    return os.path.splitext(path)[1].lower()
 
 
 # 드라이브 하나를 훑어 읽을 수 있는 파일을 모음 → (파일들, 못 연 곳 수). 드라이브를 못 열면 OSError
@@ -177,10 +179,13 @@ def match(query, kinds, start, end, folder):
     before = datetime.combine(end + timedelta(days=1), datetime.min.time(), timeutil.KST).timestamp() if end else float("inf")
     with LOCK:
         lists = [one["files"] for one in LISTS.values()]  # 목록은 통째로만 바뀌므로, 꺼낸 뒤에는 잠그지 않아도 됨
-    found = [file for files in lists for file in files
+    endings = tuple(kinds or [""])  # 종류는 이름의 끝으로 견줌 (.tar.gz도 됨). ""로 끝나는지는 늘 맞음
+    found = [file for files in lists for file in files]
+    for word in words:  # 낱말로 먼저 줄임. 파일이 약 20만 개라, 파일마다 조건을 다 보면 6배쯤 느림
+        found = [file for file in found if word in file["text"]]
+    found = [file for file in found
              if after <= file["modified"] < before
-             and (not kinds or os.path.splitext(file["path"])[1].lower() in kinds)
-             and all(word in file["text"] for word in words)
+             and file["name"].endswith(endings)
              and all(place in file["text"][:-len(file["name"])] for place in places)]  # 이름을 뺀 앞부분 = 폴더
     found.sort(key=lambda file: (whole in (file["name"], os.path.splitext(file["name"])[0]),
                                  sum(word in file["name"] for word in words), file["modified"]), reverse=True)
@@ -191,7 +196,8 @@ def match(query, kinds, start, end, folder):
 # kinds: {".pdf"}처럼 종류를 좁힘 / start, end: 고친 날짜 범위(date, 양 끝 포함)
 # → {"files": 앞의 limit개, "total": 찾은 수,
 #    "waiting": 한 번도 못 훑은 드라이브 (하나도 못 찾았으면 다시 훑는 중인 곳도. 옛 목록으로 찾았으면 넣지 않음),
-#    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수}
+#    "failed": 훑기에 실패한 드라이브, "missed": 권한 등으로 못 연 곳 수,
+#    "kinds": 많은 종류 다섯과 그 수 [(".jpg", 1801), ...]}
 def find(query="", kinds=None, start=None, end=None, folder="", limit=10):
     began = time.perf_counter()
     found = match(query, kinds, start, end, folder)
@@ -210,7 +216,8 @@ def find(query="", kinds=None, start=None, end=None, folder="", limit=10):
           + (f", 아직 훑는 중: {', '.join(waiting)}" if waiting else ""))
     files = [{"device_id": DEVICE_ID, "path": file["path"], "size": file["size"],
               "modified": datetime.fromtimestamp(file["modified"], timeutil.KST)} for file in found[:limit]]
-    return {"files": files, "total": len(found), "waiting": waiting, "failed": failed, "missed": missed}
+    return {"files": files, "total": len(found), "waiting": waiting, "failed": failed, "missed": missed,
+            "kinds": Counter(kind_of(file["path"]) or "확장자 없음" for file in found).most_common(5)}
 
 
 # 읽어도 되는 곳인지: 파일과 모든 윗폴더를 훑을 때와 같은 규칙(can_list, can_enter)으로 검사
@@ -219,6 +226,12 @@ def can_read(path):
     folders = [folder for folder in path.parents if folder != drive]
     return (not is_blocked(drive) and can_list(path)
             and all(can_enter(folder, top=folder.parent == drive) for folder in folders))
+
+
+# 비밀 열쇠가 든 파일인지. 확장자가 없거나 json 안에 든 열쇠도 알아봄. 앞의 64KB만 봄
+def has_key(path):
+    with open(path, "rb") as file:
+        return KEY_MARK.search(file.read(65_536)) is not None
 
 
 # 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 읽으면 안 되는 파일이면 None
@@ -233,6 +246,8 @@ def load(path):
         return None
     if real.stat().st_size > MAX_MB * 1_000_000:
         raise ValueError(f"{MAX_MB}MB보다 큰 파일")
+    if has_key(real):  # 홈서버(Tika)로 보내기 전에 막음
+        return None
     return chunk_by_length(readers.read(real))
 
 

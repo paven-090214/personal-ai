@@ -93,3 +93,17 @@ def test_이어_읽다_연결이_끊기면_읽던_곳을_지킴(monkeypatch):
     fail_reading(monkeypatch, "offline")
     state = run([[("read_more", {})]], reading=READING)
     assert state["reading"] == READING
+
+
+def test_종류는_말한_확장자_그대로_씀():
+    assert tools.parse_kinds("jpg, .PAK") == {".jpg", ".pak"}
+    assert tools.parse_kinds("pptx, tar.gz") == {".pptx", ".tar.gz"}
+    assert tools.parse_kinds(" , ") == set()
+
+
+def test_많이_찾으면_종류별_개수를_알림(reads, monkeypatch):
+    new = {**NEW, "size": 1, "modified": datetime(2026, 12, 25)}
+    many = {**NOT_FOUND, "files": [new], "total": 1817, "kinds": [(".jpg", 1801), (".png", 16)]}
+    monkeypatch.setattr(files, "find", lambda *args, **kwargs: many)
+    state = run([[("find_files", {"query": "background"})]])
+    assert ".jpg 1801개, .png 16개" in state["messages"][2].text
