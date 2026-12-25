@@ -115,7 +115,12 @@ def files_text(state):
         text += "\n# 찾아 둔 파일 ([번호]는 read_file에 씀)\n"
         text += "\n".join(f"[{i}] {file['path']}" for i, file in enumerate(found, start=1))
     if reading:
-        left = "끝까지 읽음" if reading["next"] is None else f"전체 {reading['total']}조각 중 {reading['next']}번째까지 읽음"
+        if reading["next"] is None:
+            left = "끝까지 읽음"
+        elif reading["next"] == 0:  # 처음부터 실패함 (Tika 연결 등)
+            left = "아직 못 읽음"
+        else:
+            left = f"전체 {reading['total']}조각 중 {reading['next']}번째까지 읽음"
         text += f"\n# 읽던 파일 (read_more로 이어 읽음)\n{reading['path']} ({left})"
     return text
 
@@ -166,7 +171,7 @@ class KeiState(AgentState):
     query_vector: NotRequired[list[float]]  # 이번 질문의 벡터
     docs_text: NotRequired[str]             # 이번 질문으로 찾은 문서 조각
     found_files: NotRequired[Annotated[list, keep_last]]  # 마지막으로 찾은 파일들 [{"device_id", "path"}]
-    reading: NotRequired[Annotated[dict, keep_last]]      # 읽던 파일 {"path", "next", "total"}
+    reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total"}
 
 
 KEEP = ("found_files", "reading")  # 다음 질문까지 가져갈 칸
