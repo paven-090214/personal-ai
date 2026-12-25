@@ -171,6 +171,7 @@ class KeiState(AgentState):
     query_vector: NotRequired[list[float]]  # 이번 질문의 벡터
     docs_text: NotRequired[str]             # 이번 질문으로 찾은 문서 조각
     found_files: NotRequired[Annotated[list, keep_last]]  # 마지막으로 찾은 파일들 [{"device_id", "path"}]
+    dropped: NotRequired[Annotated[list, keep_last]]      # 이번 질문에서 빼고 찾은 조건. 비어 있지 않으면 고르기 전에 읽지 않음
     reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total"}
 
 

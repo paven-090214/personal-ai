@@ -119,24 +119,27 @@ def find_files(
     where = f"{files.DEVICE_NAME}의 {only_drive}" if only_drive else files.DEVICE_NAME
 
     # 못 찾으면 조건을 하나씩 빼고 다시 찾음. 드라이브는 빼지 않음
-    note = ""
+    dropped = []  # 빼고 찾은 조건
     result = files.find(query, wanted, start, end, folder, only_drive)
     if not result["total"] and (start or end):  # 고친 날짜는 파일을 복사하면 바뀌므로, 날짜를 빼고 한 번 더
         result = files.find(query, wanted, folder=folder, drive=only_drive)
-        note = "그 기간에 고친 파일은 없어서 날짜를 빼고 찾음. "
+        dropped.append("날짜")
     if not result["total"] and folder:  # 폴더 이름이 다를 수 있으므로, 폴더를 빼고 한 번 더
         result = files.find(query, wanted, drive=only_drive)
-        note = f"{folder} 폴더에서는 못 찾아서 모든 폴더에서 찾음. "
-    others = files.find(query, wanted)["total"] if only_drive and not result["total"] else 0
-    if not result["total"] and not others and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
+        dropped.append("폴더")
+    unseen = [root for root in files.drives() if root != only_drive] if only_drive and not result["total"] else []
+    elsewhere = f"다른 드라이브({', '.join(unseen)})는 안 봤음. 거기도 찾아볼지 묻기. " if unseen else ""
+    if not result["total"] and query.strip() and wanted:  # "포토샵 파일"의 포토샵처럼, 종류를 이름으로도 찾았을 수 있으므로
         result = files.find("", wanted, start, end, folder, only_drive)
-        note = (f"'{query}'이 이름에 든 파일은 0개. 아래는 이름을 빼고 종류로만 찾은 다른 후보라, "
-                "선생님이 고르기 전에는 읽지 않기. ")
+        dropped = ["이름"]  # 날짜와 폴더는 다시 넣고 찾았으므로 이름만 남김
     if not result["total"]:
         only = f" (종류가 {', '.join(sorted(wanted))}인 것만 찾음)" if wanted else ""
-        elsewhere = f". 다른 드라이브에는 {others}개 있음 (그 드라이브에서만 찾으라고 했으면 이 말은 하지 않기. 원하면 drive를 비우고 다시 찾기)" if others else ""
-        text = f"{where}에서 이름으로 찾지 못했음{only}{elsewhere}" + unseen_text(result)
+        text = f"{where}에서 이름으로 찾지 못했음{only}. {elsewhere}" + unseen_text(result)
         return with_state(runtime, text, found_files=[])  # 옛 목록이 남으면 "첫 번째 거"에 엉뚱한 파일을 읽음
+    note = ""
+    if dropped:
+        note = (f"말한 조건에 모두 맞는 파일은 0개. 아래는 {', '.join(dropped)} 조건을 빼고 찾은 다른 후보라, "
+                f"선생님이 고르기 전에는 읽지 않기. {elsewhere}")
     found = result["files"]
     lines = [f"[{i}] {file['path']} ({file['modified']:%Y-%m-%d} 고침)" for i, file in enumerate(found, start=1)]
     more = ""
@@ -145,7 +148,8 @@ def find_files(
         more = (f", 앞의 {len(found)}개만 보여 줌. 나머지 {result['total'] - len(found)}개에 있을 수 있으니 없다고 단정하지 않기. "
                 f"많은 종류: {counts} (kinds로 좁힐 수 있음)")
     text = f"{note}{where}에서 {result['total']}개 찾음{more}\n" + "\n".join(lines) + unseen_text(result)
-    return with_state(runtime, text, found_files=[{"device_id": f["device_id"], "path": f["path"]} for f in found])
+    return with_state(runtime, text, found_files=[{"device_id": f["device_id"], "path": f["path"]} for f in found],
+                      dropped=(runtime.state.get("dropped") or []) + dropped)
 
 
 READS_PER_QUESTION = 2  # 질문 하나에서 읽는 횟수. 한 번이 약 3,000자라, 더 읽으면 모델이 볼 수 있는 양(NUM_CTX)을 넘을 수 있음
@@ -195,6 +199,8 @@ def read_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'�
     found = runtime.state.get("found_files") or []
     if not found:
         return "찾아 둔 파일이 없음 (마지막에 못 찾았거나, 케이를 껐다 켬). 파일 이름을 알면 find_files로 찾고, 모르면 어느 파일인지 묻기"
+    if runtime.state.get("dropped"):
+        return f"오류: {', '.join(runtime.state['dropped'])} 조건이 다른 후보라 아직 읽지 않음. 후보를 알려 주고, 이 파일이 맞는지 묻기"
     if not 1 <= number <= len(found):
         return f"오류: 번호는 1부터 {len(found)}까지임"
     return read_part(runtime, found[number - 1], 0)

@@ -115,15 +115,16 @@ def test_이름과_종류로_못_찾으면_이름을_빼고_찾음(reads, monkey
 
     def fake_find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
         calls.append((query, kinds, folder, drive))
-        if query:
-            return NOT_FOUND
+        if query:  # 이름으로는 D에 없고 다른 드라이브에만 있음
+            return NOT_FOUND if drive else {**NOT_FOUND, "total": 1}
         return {**NOT_FOUND, "files": [{**NEW, "size": 1, "modified": datetime(2026, 12, 25)}], "total": 1}
 
     monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
     monkeypatch.setattr(files, "find", fake_find)
-    state = run([[("find_files", {"query": "포토샵", "kinds": "psd", "folder": "그림", "drive": "D"})]])
+    state = run([[("find_files", {"query": "포토샵", "kinds": "psd", "folder": "그림", "drive": "D"})],
+                 [("read_file", {"number": 1})]])
     assert calls[-1] == ("", {".psd"}, "그림", "D:\\")
-    assert "'포토샵'이 이름에 든 파일은 0개" in state["messages"][2].text
+    assert "이름 조건을 빼고 찾은 다른 후보" in state["messages"][2].text
     assert state["found_files"] == [NEW]
     assert reads == []
 
@@ -136,21 +137,43 @@ def test_종류를_말하지_않으면_이름을_빼지_않음(monkeypatch):
     assert state["found_files"] == []
 
 
-# D에는 없고 다른 드라이브에 3개 있을 때
-def test_다시_찾을_때도_드라이브를_지키고_다른_곳은_개수만_알림(monkeypatch):
+# 날짜, 폴더, 이름을 차례로 빼고 찾아도 D만 봄
+def test_말한_드라이브에_없으면_다른_곳은_안_봤다고_알림(monkeypatch):
     calls = []
 
     def fake_find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
         calls.append(drive)
-        return NOT_FOUND if drive else {**NOT_FOUND, "total": 3}
+        return NOT_FOUND
 
     monkeypatch.setattr(files, "drives", lambda: ["C:\\", "D:\\"])
     monkeypatch.setattr(files, "find", fake_find)
     state = run([[("find_files", {"query": "과제", "kinds": "pdf", "drive": "D", "folder": "학교", "start_date": "2026-12-01"})]])
-    assert calls.count(None) == 1  # 개수를 셀 때 한 번만 모든 드라이브를 봄
-    assert calls.count("D:\\") == 3  # 말한 그대로, 날짜 빼고, 폴더 빼고
-    assert "다른 드라이브에는 3개 있음" in state["messages"][2].text
+    assert calls == ["D:\\"] * 4  # 말한 그대로, 날짜 빼고, 폴더 빼고, 이름 빼고
+    assert "다른 드라이브(C:\\)는 안 봤음" in state["messages"][2].text
     assert state["found_files"] == []
+
+
+# 같은 시험을 조건만 바꿔 세 번 함. asked: 케이가 적은 조건, dropped: 빼고 찾았다고 적혀야 하는 조건
+@pytest.mark.parametrize("asked, dropped", [
+    ({"start_date": "2026-12-01"}, ["날짜"]),
+    ({"folder": "학교"}, ["폴더"]),
+    ({"start_date": "2026-12-01", "folder": "학교"}, ["날짜", "폴더"]),
+])
+def test_조건을_빼고_찾은_후보는_다음_질문에서만_읽음(reads, monkeypatch, asked, dropped):
+    found = files.find()  # reads가 준비한, NEW를 찾은 결과
+
+    def fake_find(query="", kinds=None, start=None, end=None, folder="", drive=None, limit=10):
+        return NOT_FOUND if start or folder else found
+
+    monkeypatch.setattr(files, "find", fake_find)
+    read = [("read_file", {"number": 1})]
+    # 조건 없이 다시 찾아도 같은 질문에서는 읽지 않음
+    state = run([[("find_files", {"query": "새것", **asked})], [("find_files", {"query": "새것"})], read])
+    assert state["dropped"] == dropped
+    assert reads == []
+    # 다음 질문: KEEP에 있는 칸만 가져감
+    run([read], **{key: state[key] for key in chat.KEEP if key in state})
+    assert reads == [(NEW["path"], 0)]
 
 
 def test_없는_드라이브면_찾지_않고_볼_수_있는_드라이브를_알림(monkeypatch):
