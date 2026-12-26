@@ -1,13 +1,6 @@
-docs/con.md
-docs/*.json
-docs/kei_story.md
-docs/wishlist.md
-docs/claude_answer.md
-docs/codex.md
-docs/gpt.md
+docs/
 CLAUDE.md
 AGENTS.md
-docs/*.md
 history*.json
 memory.json
 __pycache__/
