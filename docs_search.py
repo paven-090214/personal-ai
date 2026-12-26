@@ -14,6 +14,7 @@ BASE = Path(__file__).parent  # C:\AI, 케이가 볼 수 있는 범위
 DOCS = BASE / "docs"  # 작업 메모 폴더
 DOCS_FILES = {"design.md"}  # 그중 search_code가 볼 것. 할 일, 옛 기록, 받은 의견은 지금 사실처럼 말할 수 있어 뺌
 CODE_LINES = 10  # search_code가 한 번에 보여 줄 줄 수
+LINE_CHARS = 300  # 그 한 줄에서 보여 줄 글자 수. 10줄이면 약 3,000자로 파일을 한 번 읽는 양(files.READ_CHARS)과 같음
 README = "README.md"  # 케이 자신에 대한 설명. library에 넣지 않고 메모리에서 찾음
 README_INDEX = []  # init()이 채움
 README_KEYWORDS = build_keyword_index([])  # init()이 채움. 책장을 못 읽을 때 쓰는 README만의 키워드 색인
@@ -139,21 +140,33 @@ def read_lines(path):
         return None
 
 
+# 긴 줄은 keyword 둘레 LINE_CHARS자만 남김. 잘린 쪽에는 …을 붙임
+def cut_line(line, keyword):
+    if len(line) <= LINE_CHARS:
+        return line
+    before = max(0, (LINE_CHARS - len(keyword)) // 2)  # keyword 앞에 남길 글자 수
+    start = max(0, line.index(keyword) - before)
+    start = min(start, len(line) - LINE_CHARS)  # keyword가 줄 끝에 있으면 앞을 더 보여 줌
+    end = start + LINE_CHARS
+    return ("…" if start > 0 else "") + line[start:end] + ("…" if end < len(line) else "")
+
+
 # 프로젝트 폴더의 .md, .py에서 keyword가 들어간 줄 찾기 (책장 문서는 search_documents가 맡음)
 def search_code(keyword):
     if not keyword.strip():  # 빈 글자는 모든 줄에 들어 있음
         return "오류: 찾을 단어가 비어 있음"
     library = documents.library_dir().resolve()  # .env로 위치를 바꿔도 그 폴더를 뺌
-    results, skipped = [], 0
+    results, total, skipped = [], 0, 0  # results에는 보여 줄 줄만 담고, 개수는 total로 끝까지 셈
     for folder, dirs, names in os.walk(BASE):
         # dirs를 그 자리에서 고치면 os.walk가 빠진 폴더에는 아예 들어가지 않음
-        dirs[:] = sorted(d for d in dirs if files.can_enter(Path(folder) / d, top=False)
+        dirs[:] = sorted(d for d in dirs if not files.is_link(Path(folder) / d)
+                         and files.can_enter(Path(folder) / d, top=False)
                          and (Path(folder) / d).resolve() != library)
         for name in sorted(names):
             path = Path(folder) / name
-            if path.suffix not in (".md", ".py") or not files.can_list(path):
+            if path.suffix not in (".md", ".py") or files.is_link(path) or not files.can_list(path):
                 continue  # .md, .py만 검색. FILE_BLOCK에 적은 파일은 뺌
-            if DOCS in path.parents and name not in DOCS_FILES:
+            if DOCS in path.parents and path.relative_to(DOCS).as_posix() not in DOCS_FILES:
                 continue
             lines = read_lines(path)
             if lines is None:
@@ -161,9 +174,11 @@ def search_code(keyword):
                 continue
             for i, line in enumerate(lines):
                 if keyword in line:  # 이 줄에 keyword가 있으면
-                    results.append(f"{path.relative_to(BASE)}:{i + 1}: {line}")  # "파일:줄번호: 내용"
+                    total += 1
+                    if len(results) < CODE_LINES:
+                        results.append(f"{path.relative_to(BASE)}:{i + 1}: {cut_line(line, keyword)}")  # "파일:줄번호: 내용"
     unseen = f" (열쇠가 들었거나 못 읽은 파일 {skipped}개는 못 봤음. 더 있을 수 있음)" if skipped else ""
     if not results:
         return "찾지 못했음" + unseen
-    more = f", 앞의 {CODE_LINES}개만 보여 줌. 나머지는 더 긴 말로 찾기 (예: def {keyword})" if len(results) > CODE_LINES else ""
-    return f"모두 {len(results)}줄 찾음{more}{unseen}\n" + "\n".join(results[:CODE_LINES])
+    more = f", 앞의 {CODE_LINES}개만 보여 줌. 나머지는 더 긴 말로 찾기 (예: def {keyword})" if total > CODE_LINES else ""
+    return f"모두 {total}줄 찾음{more}{unseen}\n" + "\n".join(results)

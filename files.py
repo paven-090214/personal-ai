@@ -88,6 +88,12 @@ def kind_of(path):
     return os.path.splitext(path)[1].lower()
 
 
+# 다른 곳으로 이어진 문(링크, 정션)인지. 따라가면 뺀 폴더나 프로젝트 밖으로 나갈 수 있음
+# entry는 os.scandir가 준 것과 Path 둘 다 됨
+def is_link(entry):
+    return entry.is_symlink() or entry.is_junction()
+
+
 # 드라이브 하나를 훑어 읽을 수 있는 파일을 모음 → (파일들, 못 연 곳 수). 드라이브를 못 열면 OSError
 # 폴더나 파일 하나에 문제가 있으면 그것만 건너뜀
 def scan(drive):
@@ -106,8 +112,8 @@ def scan(drive):
             continue
         for entry in entries:
             try:
-                if entry.is_symlink() or entry.is_junction():
-                    continue  # 다른 곳으로 이어진 문. 뺀 폴더로 돌아 들어갈 수 있음
+                if is_link(entry):
+                    continue
                 if entry.is_dir():
                     if can_enter(entry.path, top=folder == drive):
                         waiting.append(entry.path)
