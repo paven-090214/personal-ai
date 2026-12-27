@@ -194,6 +194,25 @@ def read_chunk(document_id, revision, chunk_index):
         return None
 
 
+# 문서 하나의 모든 조각 [{path, revision, location, content}, ...], 순서대로. 숨겼거나 없는 문서면 [], 실패하면 None
+def load(document_id):
+    if DB is None:
+        return None
+    try:
+        return DB.cursor(row_factory=dict_row).execute(
+            """
+            SELECT d.path, d.revision, c.location, c.content
+            FROM doc_chunks c
+            JOIN documents d ON d.id = c.document_id
+            WHERE d.id = %s AND d.deleted_at IS NULL
+            ORDER BY c.chunk_index
+            """,
+            (document_id,),
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
+
 
 # 찾은 조각들의 앞뒤 1개씩을 한 번에 읽음 → [조각, ...]. 실패하면 None (이웃이 없으면 [])
 # 같은 문서, 같은 위치(쪽, 제목)의 조각만. 그사이 문서가 바뀌었거나(revision) 숨겼으면 안 나옴

@@ -130,3 +130,54 @@ def test_대답을_못_하고_껐다_켜도_한_일과_상태가_남음(saved, m
     assert [m["role"] for m in messages[len(MESSAGES):]] == ["user", "assistant", "tool"]
     assert messages[-1]["artifact"] is True
     assert chat.load_state(messages) == KEPT
+
+
+# 책장 문서 하나와 이어 읽을 곳
+def place(document_id, following):
+    return {"document_id": document_id, "revision": 1, "path": f"{document_id}.pdf", "next": following}
+
+
+# new: 이번 질문으로 찾은 것 → 다음 질문까지 남는 것 (앞에서 11번 문서를 15까지, 21번 문서를 6까지 봤음)
+@pytest.mark.parametrize("new, reply, left", [
+    ([place(11, 5)], "대답", [place(11, 5), place(21, 6)]),  # 새로 찾은 것이 앞에, 같은 문서는 새 자리로
+    ([], "고마워요", [place(11, 15), place(21, 6)]),  # 못 찾았으면 그대로
+    ([place(11, 5)], "", [place(11, 15), place(21, 6)]),  # 대답을 못 했으면 그대로
+    ([place(n, 1) for n in range(1, 5)], "대답", [*(place(n, 1) for n in range(1, 5)), place(11, 15)]),  # 5개까지만
+])
+def test_찾아본_책장_문서는_대답한_뒤에_기억함(new, reply, left):
+    class Agent:
+        def stream(self, state, **kwargs):
+            yield {**state, "messages": [HumanMessage("질문"), AIMessage(reply)], "new_docs": new}
+
+    kept = {"seen_docs": [place(11, 15), place(21, 6)]}
+    chat.chat(Agent(), [], "질문", kept)
+    assert kept == {"seen_docs": left}
+
+
+def test_질문으로_찾은_책장_문서를_상태에_넣음(monkeypatch):
+    chunk = {"document_id": 11, "revision": 1, "chunk_index": 13, "path": "11.pdf", "location": "9쪽", "content": "글"}
+    monkeypatch.setattr(chat, "embed_query", lambda text: [0.0])
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([(1.0, chunk)], True))
+    monkeypatch.setattr(chat.documents, "neighbors", lambda chunks: [])
+    state = chat.prepare_question.before_agent({"messages": [HumanMessage("질문")]}, None)
+    assert state["new_docs"] == [{**place(11, 14), "location": "9쪽"}]
+
+
+def test_프롬프트에는_앞에서_본_문서와_새로_찾은_문서가_나뉘어_한_번씩_나옴():
+    seen = {**place(11, 15), "location": "9쪽"}
+    text = chat.shelf_text({"seen_docs": [seen], "new_docs": [place(11, 5), place(21, 6)]})
+    before, after = text.split("# 이번 질문으로 저절로 찾은 책장 문서")
+    assert "문서 11: 11.pdf (본 곳: 9쪽)" in before and "문서 21" not in before
+    assert "문서 21: 21.pdf" in after and "문서 11" not in after
+    assert chat.shelf_text({}) == ""
+
+
+def test_케이가_도구로_옮긴_자리는_저절로_찾은_자리에_덮이지_않음():
+    class Agent:  # 11번은 도구로 15까지 읽음. 저절로 찾은 것은 11번의 5와 21번의 6
+        def stream(self, state, **kwargs):
+            yield {"messages": [HumanMessage("질문"), AIMessage("대답")], "seen_docs": [place(11, 15)],
+                   "new_docs": [place(11, 5), place(21, 6)], "moved_docs": [11]}
+
+    kept = {}
+    chat.chat(Agent(), [], "질문", kept)
+    assert kept == {"seen_docs": [place(11, 15), place(21, 6)]}

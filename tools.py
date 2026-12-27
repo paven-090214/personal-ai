@@ -41,10 +41,11 @@ def remember(fact: Annotated[str, "예: 선생님의 생일은 2월14일이다."
 
 
 @tool
-def search_documents(query: Annotated[str, "찾을 내용을 짧은 말로. 예: 달빛 우체국 등장인물"]) -> str:
+def search_documents(runtime: ToolRuntime, query: Annotated[str, "찾을 내용을 짧은 말로. 예: 달빛 우체국 등장인물"]) -> str:
     """선생님의 문서(로드맵, 기획서 같은 책장 자료)에서 뜻이 비슷한 부분을 찾는다. '선생님의 프로젝트 자료'에 이미 답이 있으면 쓰지 않는다. 답이 없을 때만 질문과 다른 말로 바꿔서 쓴다."""
     results, db_ok = docs_search.search_docs(query, embed_query(query))
-    return docs_search.docs_text(docs_search.widen(results), db_ok)
+    widened = docs_search.widen(results)
+    return with_state(runtime, docs_search.docs_text(widened, db_ok), **place_changes(docs_search.next_places(widened)))
 
 
 @tool
@@ -58,7 +59,8 @@ def with_state(runtime, text, **changes):
     return Command(update={"messages": [ToolMessage(text, tool_call_id=runtime.tool_call_id)], **changes})
 
 
-FILE_TOOLS = ("find_files", "read_file", "read_more")
+READ_TOOLS = ("read_file", "read_shelf", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
+FILE_TOOLS = ("find_files", *READ_TOOLS)
 WAIT_TEXT = "오류: 함께 부른 파일 도구의 결과를 먼저 보고 다시 부르기"
 
 
@@ -185,6 +187,11 @@ READ_ERRORS = {  # files.read의 결과 중 못 읽은 것 → 모델에게 줄 
     "blocked": "읽지 않기로 정한 곳의 파일이거나 비밀 열쇠가 든 파일이라 읽지 않음",
     "offline": "문서를 읽는 서버(Tika)에 연결할 수 없어 지금은 못 읽음. 파일은 있음",
 }
+SHELF_ERRORS = {  # docs_search.read의 결과 중 못 읽은 것
+    "end": "이 뒤에는 더 없음. 문서의 끝까지 봤음",
+    "missing": "책장에서 빠진 문서라 읽을 수 없음",
+    "offline": "책장 DB에 연결할 수 없어 지금은 못 읽음. 문서가 없어진 것은 아님",
+}
 
 
 TEXT_END = "--- 파일 내용 끝 ---"  # 파일 글 바로 뒤에 붙임. 이 표시가 있으면 정말 읽은 것
@@ -196,25 +203,46 @@ def read_count(runtime):
     now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
     failed = {m.tool_call_id for m in messages[now:] if isinstance(m, ToolMessage) and TEXT_END not in m.text}
     calls = [call["id"] for m in messages[now:] for call in getattr(m, "tool_calls", [])
-             if call["name"] in ("read_file", "read_more") and call["id"] not in failed
+             if call["name"] in READ_TOOLS and call["id"] not in failed
              and not must_wait(m.tool_calls, call["id"])]
     return calls.index(runtime.tool_call_id) + 1
 
 
-# 파일을 start번 조각부터 읽어 글로 만들고, 어디까지 읽었는지 상태에 적음
+# 케이가 도구로 찾거나 읽은 책장 문서의 자리(places)를 상태에 적음. 바뀐 것만 주면 chat.py의 KeiState가 합침
+# moved_docs: 안 적으면 "그 pdf 이어서"의 pdf로 저절로 찾은 자리가, 대답한 뒤에 이 자리를 덮어씀
+def place_changes(places):
+    return {"seen_docs": places, "moved_docs": [place["document_id"] for place in places]}
+
+
+# 읽던 곳이 바뀌면 상태에서 고칠 칸들. 책장 문서면 찾아본 문서(seen_docs)의 자리도 함께 옮김
+def reading_changes(reading):
+    if "document_id" not in reading:
+        return {"reading": reading}
+    place = {"document_id": reading["document_id"], "revision": reading["stamp"], "path": reading["path"], "next": reading["next"]}
+    return {"reading": reading, **place_changes([place])}
+
+
+# 파일이나 책장 문서를 start번 조각부터 읽어 글로 만들고, 어디까지 읽었는지 상태에 적음
+# file: PC 파일이면 device_id, 책장 문서면 document_id가 들어 있음
 # 읽던 파일(reading)은 마지막으로 읽으려던 파일. 실패해도 그 전에 읽던 파일로 돌아가지 않음
 def read_part(runtime, file, start):
     if read_count(runtime) > READS_PER_QUESTION:
         return f"오류: 질문 하나에서 {READS_PER_QUESTION}번까지만 읽을 수 있음. 읽은 만큼으로 대답하고, 더 읽을지 묻기"
     path = file["path"]
-    reading = {"device_id": file["device_id"], "path": path, "next": start, "total": file.get("total"),
-               "stamp": file.get("stamp")}  # 도장. 처음 읽는 파일이면 None
-    result = files.read(path, start, reading["stamp"])
+    kind = "document_id" if "document_id" in file else "device_id"
+    reading = {kind: file[kind], "path": path, "next": start, "total": file.get("total"),
+               "stamp": file.get("stamp")}  # 도장. 처음 읽는 파일이면 None, 책장 문서면 판 번호
+    if kind == "document_id":
+        result, errors = docs_search.read(file[kind], start, reading["stamp"]), SHELF_ERRORS
+    else:
+        result, errors = files.read(path, start, reading["stamp"]), READ_ERRORS
     if result["status"] in ("missing", "blocked", "empty"):  # 다시 해도 못 읽으므로 비움
-        return with_state(runtime, f"{path}: {READ_ERRORS[result['status']]}", reading={})
+        return with_state(runtime, f"{path}: {errors[result['status']]}", reading={})
     if result["status"] != "ok":  # 잠깐 안 되는 것일 수 있으므로, 이 파일과 위치를 남겨 "이어서"로 다시 읽음
-        reason = READ_ERRORS.get(result["status"]) or f"읽지 못했음 ({result['reason']})"
-        return with_state(runtime, f"{path}: {reason}", reading=reading)  # 도장도 옛것 그대로: 새것으로 바꾸면 바뀐 것을 놓침
+        reason = errors.get(result["status"]) or f"읽지 못했음 ({result['reason']})"
+        if result["status"] == "end":
+            reading["next"] = None  # 끝까지 읽음
+        return with_state(runtime, f"{path}: {reason}", **reading_changes(reading))  # 도장도 옛것 그대로: 새것으로 바꾸면 바뀐 것을 놓침
     note = ""
     if result["changed"]:
         start = 0
@@ -226,8 +254,8 @@ def read_part(runtime, file, start):
     if result["next"] is not None:  # 앞에만 적으면 긴 내용을 읽는 사이 잊고 파일이 끝났다고 함 (진짜 모델: 앞에만 5/18, 뒤에도 0/18)
         text += (f"\n(파일은 아직 안 끝남. 전체 {result['total']}조각 중 {result['next']}번째까지 읽었고 "
                  f"{result['total'] - result['next']}조각 남음)")
-    return with_state(runtime, text, reading={**reading, "next": result["next"], "total": result["total"],
-                                              "stamp": result["stamp"]})
+    reading.update({"next": result["next"], "total": result["total"], "stamp": result["stamp"]})
+    return with_state(runtime, text, **reading_changes(reading))
 
 
 @tool
@@ -247,12 +275,30 @@ def read_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'�
 
 
 @tool
+def read_shelf(runtime: ToolRuntime, number: Annotated[int, "'내용을 찾아본 책장 문서'의 문서 번호. 예: 11"]) -> str:
+    """내용을 찾아본 책장 문서 하나를, 찾은 곳의 다음 부분부터 이어서 읽는다."""
+    if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
+        return WAIT_TEXT
+    # 앞 질문에서 본 자리가 먼저: "이어서"는 앞에서 보던 곳을 말하므로
+    places = docs_search.merge_places(runtime.state.get("seen_docs") or [], runtime.state.get("new_docs") or [])
+    for place in places:
+        if place["document_id"] == number:
+            return read_part(runtime, {**place, "stamp": place["revision"]}, place["next"])
+    numbers = ", ".join(str(place["document_id"]) for place in places) or "없음"
+    return f"오류: 찾아본 책장 문서 중에 {number}번은 없음. 읽을 수 있는 문서 번호: {numbers}"
+
+
+@tool
 def read_more(runtime: ToolRuntime) -> str:
-    """읽던 파일의 다음 부분을 이어서 읽는다."""
+    """읽던 파일이나 책장 문서의 다음 부분을 이어서 읽는다."""
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
     reading = runtime.state.get("reading")
     if not reading:
+        seen = runtime.state.get("seen_docs")
+        if seen:
+            return (f"읽던 파일은 없지만, 앞에서 찾아본 책장 문서는 있음: {' / '.join(map(docs_search.describe_place, seen))}. "
+                    "선생님이 말한 것이 이 중 하나면 되묻지 말고 바로 그 번호로 read_shelf를 부르기. 어느 것인지 정말 모를 때만 묻기")
         return "읽던 파일이 없음 (마지막에 못 읽었거나, 케이를 껐다 켬). 다른 도구를 부르지 말고, 어느 파일을 읽을지 묻기"
     return read_part(runtime, reading, reading["next"])
 
@@ -351,5 +397,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_more, forget, restore,
+ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_shelf, read_more, forget, restore,
        recall_activities, add_schedule, cancel_schedule, find_schedules]

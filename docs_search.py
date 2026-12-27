@@ -115,8 +115,58 @@ def widen(results):
         used.update(documents.chunk_key(part) for part in parts)
         if parts:  # 앞 등수에 모두 들어갔으면 비어 있음
             content = "\n".join(part["content"] for part in parts)
-            widened.append((score, {**chunk, "content": content}))
+            shown = [part["chunk_index"] for part in parts]  # 실제로 넣은 조각 번호들
+            widened.append((score, {**chunk, "content": content, "shown": shown}))
     return widened
+
+
+# 책장 문서마다 이어 읽을 곳 → [{"document_id", "revision", "path", "location", "next"}], 등수 순서 그대로. README는 뺌
+# 한 문서에서 여러 곳을 찾았으면 등수가 가장 높은 곳의 뒤부터. 이미 보여 준 조각은 건너뜀
+def next_places(widened):
+    seen = {(chunk["document_id"], chunk["revision"], index) for score, chunk in widened for index in chunk["shown"]}
+    places = {}  # {문서 번호: 이어 읽을 곳}
+    for score, chunk in widened:
+        document_id = chunk["document_id"]
+        if document_id is None or document_id in places:
+            continue
+        following = max(chunk["shown"]) + 1
+        while (document_id, chunk["revision"], following) in seen:
+            following += 1
+        places[document_id] = {"document_id": document_id, "revision": chunk["revision"],
+                               "path": chunk["path"], "location": chunk["location"], "next": following}
+    return list(places.values())
+
+
+# 이어 읽을 곳을 한 줄로. 파일 이름만으로는 무슨 내용인지 몰라서 본 곳(쪽, 제목)도 적음. 도구로 읽은 뒤에는 본 곳이 없음
+def describe_place(place):
+    where = f" (본 곳: {place['location']})" if place.get("location") else ""
+    return f"문서 {place['document_id']}: {place['path']}{where}"
+
+
+# 이어 읽을 곳 두 목록을 합침. 같은 문서가 양쪽에 있으면 first의 것만 남김
+def merge_places(first, second):
+    known = {place["document_id"] for place in first}
+    return first + [place for place in second if place["document_id"] not in known]
+
+
+# 책장 문서를 start번 조각부터 읽음 → files.read와 같은 모양 {"status": 결과, ...}. start가 None이면 끝까지 읽은 문서
+# stamp: 찾았을 때의 판 번호(revision). 지금과 다르면 조각 번호가 밀렸을 수 있어 처음부터 읽음
+# ok: 읽음 / end: 더 읽을 것이 없음 / missing: 책장에서 빠짐 / offline: DB에 연결 안 됨
+def read(document_id, start, stamp):
+    rows = documents.load(document_id)
+    if rows is None:
+        return {"status": "offline"}
+    if not rows:
+        return {"status": "missing"}
+    now = rows[0]["revision"]
+    changed = now != stamp
+    if changed:
+        start = 0
+    if start is None or start >= len(rows):
+        return {"status": "end"}
+    parts, following = files.take([(row["location"], row["content"]) for row in rows], start)
+    print(f"  [책장] {rows[0]['path']} {start}번부터 읽음 (전체 {len(rows)}조각)")
+    return {"status": "ok", "parts": parts, "next": following, "total": len(rows), "stamp": now, "changed": changed}
 
 
 # 검색 결과를 프롬프트(나중엔 도구 결과)에 넣을 글로

@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage
 import chat
 import files
 import tools
+from test_docs_search import shelf_rows
 
 OLD = {"device_id": "main", "path": "C:/옛것.md"}  # 앞에서 찾아 둔 파일
 NEW = {"device_id": "main", "path": "C:/새것.md"}  # 이번에 찾은 파일
@@ -252,3 +253,74 @@ def test_못_읽은_것은_읽은_횟수에_세지_않음(reads):
 def test_찾기만_했으면_아직_읽지_않았다고_알림(reads):
     state = run([[("find_files", {"query": "새것"})]])
     assert "내용은 읽지 않았음" in state["messages"][2].text
+
+
+# 책장 문서: 조각 다섯 개를 한 번에 두 개씩 읽음 (test_docs_search의 가짜 문서)
+SHELF = {"document_id": 11, "revision": 2, "path": "힙.pdf", "next": 1}
+READ_SHELF = ("read_shelf", {"number": 11})
+
+
+@pytest.fixture
+def shelf(monkeypatch):
+    monkeypatch.setattr(tools.docs_search.documents, "load", lambda document_id: shelf_rows())
+
+
+# "그 pdf 이어서": pdf 때문에 저절로 찾은 자리(4)가 아니라 앞에서 본 자리(1)부터. 읽은 자리는 다음 질문까지 남음
+def test_책장_문서는_앞에서_본_자리부터_이어_읽음(shelf):
+    state = run([[READ_SHELF]], seen_docs=[SHELF], new_docs=[{**SHELF, "next": 4}])
+    assert "5조각 중 2~3번째" in state["messages"][2].text
+    assert (state["seen_docs"], state["moved_docs"]) == ([{**SHELF, "next": 3}], [11])
+    state = run([[READ_SHELF], [("read_more", {})]], seen_docs=[SHELF])
+    assert "5조각 중 4~5번째" in state["messages"][4].text
+    assert state["reading"] == {"document_id": 11, "path": "힙.pdf", "next": None, "total": 5, "stamp": 2}
+
+
+def test_책장_문서가_바뀌었으면_처음부터_읽음(shelf):
+    state = run([[READ_SHELF]], seen_docs=[{**SHELF, "revision": 1, "next": 4}])
+    assert "그사이 바뀌어서" in state["messages"][2].text
+    assert state["seen_docs"] == [{**SHELF, "next": 2}]
+
+
+# rows: DB가 준 것, following: 이어 읽을 곳 → 케이에게 준 글, 프롬프트에 보이는 상태
+@pytest.mark.parametrize("rows, following, told, shown", [
+    (None, 1, "책장 DB에 연결할 수 없어", "아직 못 읽음"),
+    (shelf_rows(), 5, "이 뒤에는 더 없음", "끝까지 읽음"),
+    ([], 1, "책장에서 빠진 문서", ""),
+])
+def test_책장_문서를_못_읽으면_까닭을_알림(monkeypatch, rows, following, told, shown):
+    monkeypatch.setattr(tools.docs_search.documents, "load", lambda document_id: rows)
+    state = run([[READ_SHELF]], seen_docs=[{**SHELF, "next": following}])
+    assert told in state["messages"][2].text
+    assert shown in chat.files_text(state) and bool(shown) == bool(state["reading"])
+
+
+def test_찾아보지_않은_책장_문서는_읽지_않음(shelf):
+    state = run([[("read_shelf", {"number": 1})]], seen_docs=[SHELF], found_files=[OLD])
+    assert "읽을 수 있는 문서 번호: 11" in state["messages"][2].text
+
+
+def test_책장_문서와_파일을_함께_읽지_않음(shelf, reads):
+    state = run([[("read_file", {"number": 1}), READ_SHELF]], found_files=[OLD], seen_docs=[SHELF])
+    assert reads == [(OLD["path"], 0)]
+    assert state["reading"]["path"] == OLD["path"]
+
+
+# 한 번에 두 번 찾아도 둘 다 남고, 케이가 일부러 찾은 자리(3)가 저절로 찾은 자리(4)와 앞에서 본 자리(1)를 이김
+def test_케이가_찾은_책장_문서도_이어_읽음(shelf, monkeypatch):
+    chunks = {"삽입": {"document_id": 11, "chunk_index": 2, "path": "힙.pdf"},
+              "정렬": {"document_id": 21, "chunk_index": 0, "path": "정렬.pdf"}}
+    monkeypatch.setattr(tools, "embed_query", lambda text: [0.0])
+    monkeypatch.setattr(tools.docs_search, "search_docs", lambda query, vector: (
+        [(1.0, {**chunks[query], "revision": 2, "location": "1쪽", "content": "글"})], True))
+    monkeypatch.setattr(tools.docs_search.documents, "neighbors", lambda chunks: [])
+    search = [("search_documents", {"query": query}) for query in chunks]
+    state = run([search, [READ_SHELF]], seen_docs=[SHELF], new_docs=[{**SHELF, "next": 4}])
+    assert "[힙.pdf > 1쪽] 글" in state["messages"][2].text
+    assert "5조각 중 4~5번째" in state["messages"][5].text
+    assert {place["document_id"]: place["next"] for place in state["seen_docs"]} == {11: None, 21: 1}
+    assert state["moved_docs"] == [11, 21, 11]
+
+
+def test_읽던_파일이_없으면_찾아본_책장_문서를_알려_줌():
+    state = run([[("read_more", {})]], seen_docs=[{**SHELF, "location": "9쪽"}])
+    assert "문서 11: 힙.pdf (본 곳: 9쪽)" in state["messages"][2].text

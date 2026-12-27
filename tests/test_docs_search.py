@@ -88,8 +88,73 @@ def test_짧은_줄은_그대로_보여_줌(project):
     assert docs_search.search_code("긴말") == f"모두 1줄 찾음\n긴줄.py:1: {line}"
 
 
-
 # 걸리면 search_code가 그 파일을 못 보고, 못 찾을 때마다 "못 읽은 파일"이 붙음
 def test_프로젝트_코드는_열쇠_파일로_잡히지_않음():
     code = [*docs_search.BASE.glob("*.py"), *docs_search.BASE.glob("tests/*.py")]
     assert [path.name for path in code if files.has_key(path)] == []
+
+
+# 책장 조각 하나. 한 쪽에 조각이 여러 개라고 봄 (위치가 모두 같음)
+def piece(document_id, index, location="1쪽"):
+    return {"document_id": document_id, "revision": 1, "chunk_index": index,
+            "path": f"{document_id}.pdf", "location": location, "content": f"글{index}"}
+
+
+# found: 찾은 조각들 (문서 번호, 조각 번호), 등수 순서 → 문서마다 이어 읽을 조각 번호
+@pytest.mark.parametrize("found, expected", [
+    ([(1, 13)], {1: 15}),  # 12~14를 보여 줌
+    ([(1, 4), (1, 5)], {1: 7}),  # 첫째가 3~5, 둘째가 6을 보여 줌
+    ([(1, 30), (1, 4)], {1: 32}),  # 떨어진 두 곳이면 등수가 높은 쪽
+    ([(2, 8), (1, 13)], {2: 10, 1: 15}),  # 문서마다 따로
+    ([(None, 3)], {}),  # README는 뺌
+])
+def test_보여_준_조각_다음부터_이어_읽음(monkeypatch, found, expected):
+    monkeypatch.setattr(docs_search.documents, "neighbors", lambda chunks: [
+        piece(chunk["document_id"], chunk["chunk_index"] + step) for chunk in chunks
+        if chunk["document_id"] is not None for step in (-1, 1)])
+    widened = docs_search.widen([(1.0, piece(*item)) for item in found])
+    places = docs_search.next_places(widened)
+    assert [(place["document_id"], place["next"]) for place in places] == list(expected.items())
+
+
+def test_앞뒤를_못_읽으면_찾은_조각_다음부터(monkeypatch):
+    monkeypatch.setattr(docs_search.documents, "neighbors", lambda chunks: None)  # DB 실패
+    widened = docs_search.widen([(1.0, piece(1, 13))])
+    assert docs_search.next_places(widened) == [{"document_id": 1, "revision": 1, "path": "1.pdf", "location": "1쪽", "next": 14}]
+
+
+def test_판이_다르면_따로_봄(monkeypatch):
+    monkeypatch.setattr(docs_search.documents, "neighbors", lambda chunks: [])
+    old, new = piece(1, 14), {**piece(1, 15), "revision": 2}  # 검색하는 사이 문서가 바뀜
+    widened = docs_search.widen([(1.0, old), (0.9, new)])
+    assert [(place["revision"], place["next"]) for place in docs_search.next_places(widened)] == [(1, 15)]
+
+
+# 책장 문서 하나: 조각 다섯 개, 판 번호 2. 조각 하나가 1,400자라 한 번에 두 개씩 읽음
+def shelf_rows():
+    return [{"path": "힙.pdf", "revision": 2, "location": f"{i + 1}쪽", "content": str(i) * 1400} for i in range(5)]
+
+
+# start번부터, 찾았을 때의 판이 stamp → 읽은 쪽들, 다음 번호, 바뀌었는지
+@pytest.mark.parametrize("start, stamp, pages, following, changed", [
+    (1, 2, ["2쪽", "3쪽"], 3, False),
+    (3, 2, ["4쪽", "5쪽"], None, False),  # 끝까지 읽음
+    (3, 1, ["1쪽", "2쪽"], 2, True),  # 그사이 바뀌었으면 처음부터
+    (None, 1, ["1쪽", "2쪽"], 2, True),  # 끝까지 읽은 뒤에 바뀜
+])
+def test_책장_문서를_이어_읽음(monkeypatch, start, stamp, pages, following, changed):
+    monkeypatch.setattr(docs_search.documents, "load", lambda document_id: shelf_rows())
+    result = docs_search.read(11, start, stamp)
+    assert (result["status"], [place for place, text in result["parts"]]) == ("ok", pages)
+    assert (result["next"], result["total"], result["stamp"], result["changed"]) == (following, 5, 2, changed)
+
+
+@pytest.mark.parametrize("rows, start, status", [
+    (None, 1, "offline"),  # DB 실패
+    ([], 1, "missing"),  # 숨겼거나 없음
+    (shelf_rows(), 5, "end"),  # 찾은 곳이 문서의 끝이었음
+    (shelf_rows(), None, "end"),  # 이미 끝까지 읽음
+])
+def test_책장_문서를_못_읽은_까닭을_나눠서_알림(monkeypatch, rows, start, status):
+    monkeypatch.setattr(docs_search.documents, "load", lambda document_id: rows)
+    assert docs_search.read(11, start, 2) == {"status": status}
