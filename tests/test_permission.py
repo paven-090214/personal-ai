@@ -1,0 +1,150 @@
+# 허락 창 시험. 진짜 모델과 DB는 쓰지 않음
+import pytest
+from langchain.agents import create_agent
+from langchain_core.messages import AIMessage
+
+import chat
+import files
+import memory
+import schedule
+from test_file_tools import NEW, FakeModel
+
+READ = ("read_file", {"number": 1})
+FORGET = ("forget", {"fact": "홈서버"})
+REMEMBER = ("remember", {"fact": "커피"})
+ADD = ("add_schedule", {"day": "2027-01-05", "title": "치과"})
+
+
+# 도구를 적어 둔 순서대로 부르는 케이와 대화 한 번 → (대답, 물어본 도구들, 실행한 것들). answers: y는 True
+@pytest.fixture
+def talk(monkeypatch):
+    done = []
+    shown = []  # 창에 보여 준 내용
+    left_memories = {}  # 번호 → 내용. 찾기는 늘 맨 앞의 것을 줌
+    monkeypatch.setattr(memory, "find_to_forget", lambda fact: next(iter(left_memories.items()), (None, "지울 기억이 없음")))
+    monkeypatch.setattr(memory, "hide", lambda number: done.append(("forget", left_memories.pop(number)))
+                        or "삭제했음" if number in left_memories else "이미 지워진 기억임")
+    monkeypatch.setattr(memory, "remember", lambda fact: done.append(("remember", fact)) or "저장했음")
+    monkeypatch.setattr(memory, "find_to_restore", lambda fact: (7, "등산을 좋아한다"))
+    monkeypatch.setattr(memory, "unhide", lambda number: done.append(("restore", number)) or "복구했음")
+    monkeypatch.setattr(schedule, "find_to_cancel", lambda number: (number, "치과") if number == 3 else (None, "취소할 일정이 없음"))
+    monkeypatch.setattr(schedule, "cancel", lambda number: done.append(("cancel", number)) or "취소했음")
+    monkeypatch.setattr(schedule, "add", lambda *args: done.append(("add", args[1])) or "저장했음")
+    monkeypatch.setattr(files, "read", lambda path, start=0, stamp=None: done.append(("read", path)) or {
+        "status": "ok", "parts": [("", "글")], "next": None, "total": 1, "stamp": [1, 1], "changed": False})
+    monkeypatch.setattr(chat, "embed_query", lambda text: [0.0])
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([], True))
+    monkeypatch.setattr(chat, "build_system", lambda *args: "시스템")
+
+    def run(rounds, answers=(), ask=None, memories=("홈서버", "남동생")):
+        replies = [AIMessage("", tool_calls=[{"name": name, "args": args, "id": f"{i}-{j}"}
+                                             for j, (name, args) in enumerate(calls)])
+                   for i, calls in enumerate(rounds)] + [AIMessage("끝")]
+        monkeypatch.setattr(chat, "create_agent", lambda model, **settings: create_agent(
+            FakeModel(messages=iter(replies)), **settings))
+        asked, left = [], list(answers)
+        shown.clear()
+
+        def answer(call):
+            asked.append(call["name"])
+            shown.append(call.get("show"))
+            return {"type": "approve"} if left.pop(0) else {"type": "reject", "message": chat.REFUSED}
+
+        done.clear()
+        left_memories.clear()
+        left_memories.update(enumerate(memories, start=1))
+        messages = []
+        reply = chat.chat(chat.create_kei_agent(), messages, "질문", {"found_files": [NEW]}, ask or answer)
+        assert not chat.WAITING.storage  # 멈춘 자리가 메모리에 남지 않음
+        return reply, asked, list(done), messages
+    run.shown = shown
+    return run
+
+
+def test_지우기는_파일을_안_읽어도_물음(talk):
+    assert talk([[FORGET]], [False])[:3] == ("끝", ["forget"], [])
+    assert talk([[FORGET]], [True])[:3] == ("끝", ["forget"], [("forget", "홈서버")])  # 딱 한 번
+
+
+def test_저장은_파일을_읽을_때만_물음(talk):
+    assert talk([[REMEMBER]])[1:3] == ([], [("remember", "커피")])
+    assert talk([[READ], [REMEMBER]], [False])[1:3] == (["remember"], [("read", NEW["path"])])
+    assert talk([[READ, REMEMBER]], [False])[1:3] == (["remember"], [("read", NEW["path"])])  # 함께 불러도, 읽기는 한 번
+
+
+def test_여러_개면_하나만_허락할_수_있음(talk):
+    reply, asked, done, messages = talk([[FORGET, REMEMBER, READ, ADD]], [False, True, False])
+    assert (reply, asked) == ("끝", ["forget", "remember", "add_schedule"])
+    assert done == [("read", NEW["path"]), ("remember", "커피")]
+
+
+def test_거절해도_다시_부르면_또_물음(talk):
+    assert talk([[FORGET], [FORGET]], [False, False])[1:3] == (["forget", "forget"], [])
+
+
+def test_허락해도_모델_부르기_제한은_이어서_셈(talk):
+    reply, asked, done, messages = talk([[FORGET]] * 9, [True] * 9)
+    assert reply is None and len(asked) <= chat.MAX_ROUNDS and messages == []
+
+
+def test_묻는_동안_끄면_실행하지_않음(talk):
+    def power_off(call):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        talk([[FORGET]], ask=power_off)
+    assert not chat.WAITING.storage
+
+
+def test_거절한_도구는_이미_실행됐다고_하지_않음(talk, capsys):
+    talk([[FORGET]] * 9, [True] + [False] * 8)
+    assert capsys.readouterr().out.count("이미 실행된 도구") == 1
+
+
+@pytest.mark.parametrize("typed, kind", [("y", "approve"), ("Y ", "approve"), ("ㅛ", "approve"),
+                                         ("n", "reject"), ("", "reject"), ("고마워", "reject")])
+def test_y만_허락임(monkeypatch, typed, kind):
+    monkeypatch.setattr("builtins.input", lambda prompt: typed)
+    assert chat.ask_in_terminal({"name": "forget", "args": {}})["type"] == kind
+
+
+def test_찾은_기억을_보여_주고_그것만_지움(talk):
+    reply, asked, done, messages = talk([[FORGET, FORGET]], [True, True])
+    assert talk.shown == ["홈서버", "홈서버"]
+    assert done == [("forget", "홈서버")]  # 둘째가 보여 준 적 없는 남동생을 지우지 않음
+
+
+def test_첫째만_거절해도_둘째는_보여_준_것을_지움(talk):
+    assert talk([[FORGET, FORGET]], [False, True])[2] == [("forget", "홈서버")]
+
+
+def test_되살리기도_찾은_기억을_보여_주고_물음(talk):
+    restore = ("restore", {"fact": "등산"})
+    assert talk([[restore]], [False])[1:3] == (["restore"], [])
+    assert talk([[restore]], [True])[1:3] == (["restore"], [("restore", 7)])
+    assert talk.shown == ["등산을 좋아한다"]
+
+
+def test_일정_취소도_내용을_보여_주고_물음(talk):
+    cancel = ("cancel_schedule", {"schedule_id": 3})
+    assert talk([[cancel]], [False])[1:3] == (["cancel_schedule"], [])
+    assert talk([[cancel]], [True])[1:3] == (["cancel_schedule"], [("cancel", 3)])
+    assert talk.shown == ["치과"]
+    assert talk([[("cancel_schedule", {"schedule_id": 9})]])[1:3] == ([], [])  # 없는 번호는 묻지 않음
+
+
+def test_늘_묻기로_바꾸면_저장도_물음(talk, monkeypatch):
+    monkeypatch.setattr(chat, "ALWAYS_ASK", chat.WRITE_TOOLS)
+    assert talk([[REMEMBER, FORGET]], [False, False])[1:3] == (["remember", "forget"], [])  # forget은 한 번만 물음
+
+
+def test_지울_것이_없으면_묻지_않음(talk):
+    assert talk([[FORGET]], memories=())[:3] == ("끝", [], [])
+
+
+def test_바뀐_것이_없으면_없다고_보여_줌(talk, capsys):
+    talk([])
+    assert "바뀐 것 없음" in capsys.readouterr().out
+    talk([[FORGET]], [True])
+    out = capsys.readouterr().out
+    assert "[기억·일정] forget -> 삭제했음" in out and "바뀐 것 없음" not in out

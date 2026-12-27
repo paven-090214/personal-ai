@@ -106,46 +106,71 @@ def remember(fact):
     return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
 
 
-def forget(fact):
+# 지울 기억 찾기: 가장 비슷한 기억 하나의 (번호, 내용). 지울 것이 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
+def find_to_forget(fact):
     results = search_memory(embed_document(fact), k=1)
     if results is None:  # None을 먼저 봄: None과 []는 둘 다 not이 참이라 순서가 바뀌면 실패가 "없음"이 됨
-        return "실패: 기억 DB에 연결할 수 없어서 찾지 못했음"
+        return None, "실패: 기억 DB에 연결할 수 없어서 찾지 못했음"
     if not results:
-        return "지울 기억이 없음"
+        return None, "지울 기억이 없음"
     memory_id, target, score, _ = results[0] # _ : "이 값은 받긴 하지만 쓰지 않는다"는 파이썬의 관례
     print(f"  [삭제 점수] {score:.3f}")  # 확인용
     if score < 0.8:
-        return "지울 기억이 없음: 비슷한 기억이 없음"
+        return None, "지울 기억이 없음: 비슷한 기억이 없음"
+    return memory_id, target
 
+
+# 번호로 기억 하나를 숨기고 결과를 글로 돌려줌. 다시 찾지 않으므로 다른 기억이 지워지지 않음
+def hide(memory_id):
     try:
-        cur = DB.execute(
+        row = DB.execute(
             "UPDATE memories SET deleted_at = now() "
-            "WHERE id = %s AND deleted_at IS NULL",
+            "WHERE id = %s AND deleted_at IS NULL "
+            "RETURNING content",
             (memory_id,),
-        )
+        ).fetchone()
     except psycopg.OperationalError:
         return "실패: 기억 DB 연결이 끊겨서 지우지 못했음"
-    if cur.rowcount == 0:
+    if row is None:
         return "지울 기억이 없음: 이미 지워진 기억임"
-    return "삭제했음: " + target
+    return "삭제했음: " + row[0]
 
 
-def restore(fact):
+# 되살릴 기억 찾기: 숨긴 기억 중 가장 비슷한 하나의 (번호, 내용). 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
+def find_to_restore(fact):
+    if DB is None:
+        return None, "실패: 기억 DB에 연결할 수 없어서 찾지 못했음"
     q = str(embed_document(fact))
     try:
         row = DB.execute(
             """
-            UPDATE memories SET deleted_at = NULL
-            WHERE id = (
-                SELECT id FROM memories
-                WHERE deleted_at IS NOT NULL
-                  AND 1 - (embedding <=> %s::vector) >= 0.8
-                ORDER BY embedding <=> %s::vector
-                LIMIT 1
-            )
-            RETURNING content, 1 - (embedding <=> %s::vector)
+            SELECT id, content, 1 - (embedding <=> %s::vector) AS score
+            FROM memories
+            WHERE deleted_at IS NOT NULL
+            ORDER BY embedding <=> %s::vector
+            LIMIT 1
             """,
-            (q, q, q),
+            (q, q),
+        ).fetchone()
+    except psycopg.OperationalError:
+        return None, "실패: 기억 DB에 연결할 수 없어서 찾지 못했음"
+    if row is None:
+        return None, "복구할 기억이 없음: 지운 기억이 하나도 없음"
+    memory_id, target, score = row
+    print(f"  [복구 점수] {score:.3f}")  # 확인용
+    if score < 0.8:
+        return None, "복구할 기억이 없음: 지운 기억 중에 비슷한 것이 없음"
+    return memory_id, target
+
+
+# 번호로 숨긴 기억 하나를 다시 보이게 하고 결과를 글로 돌려줌
+def unhide(memory_id):
+    try:
+        row = DB.execute(
+            "UPDATE memories SET deleted_at = NULL "
+            "WHERE id = %s AND deleted_at IS NOT NULL "
+            "RETURNING content",
+            (memory_id,),
         ).fetchone()
     # 숨김 문장과 같은 문장이 이미 존재하는 경우 발생하는 예외
     except psycopg.errors.UniqueViolation:
@@ -153,6 +178,5 @@ def restore(fact):
     except psycopg.OperationalError:
         return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음"
     if row is None:
-        return "복구할 기억이 없음: 지운 기억 중에 비슷한 것이 없음"
-    print(f"  [복구 점수] {row[1]:.3f}")  # 확인용
+        return "복구할 기억이 없음: 이미 되살린 기억임"
     return "복구했음: " + row[0]

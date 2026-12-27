@@ -3,12 +3,14 @@ import json
 import os
 from pathlib import Path
 from typing import Annotated, NotRequired
+from uuid import uuid4
 
 import httpx
 import ollama
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentState,
+    HumanInTheLoopMiddleware,
     ModelCallLimitMiddleware,
     ToolErrorMiddleware,
     after_model,
@@ -19,6 +21,7 @@ from langchain.agents.middleware import (
 )
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 import llm
@@ -53,8 +56,9 @@ SYSTEM = (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf
 - forget을 쓴 뒤에는 도구 결과에 나온 기억을 그대로 알려 준다. 맞는지 되묻지 않는다.
 - 선생님이 방금 지운 기억이 아니라고 하면, 방금 지운 기억의 내용으로 restore 도구를 써서 되살리고, 선생님이 말한 내용으로 다시 forget 도구를 쓴다.
 - 도구 결과에 '복구했음'이 없으면 되살렸다고 말하지 않는다.
-- 선생님이 지운 기억을 다시 기억해 달라고 하면 restore 도구를 쓴다.
+- 선생님이 지운 기억을 다시 기억해 달라고 하면 restore 도구를 쓴다. 지운 기억은 '선생님에 대한 기억'에 보이지 않으므로, 거기에 없어도 없다고 말하지 말고 먼저 restore로 찾는다.
 - 같은 도구를 같은 내용으로 두 번 부르지 않는다. 도구 결과를 받으면 그 결과로 대답한다.
+- 기억을 지우거나 되살리거나 일정을 취소하는 도구는 실행 직전에 선생님에게 정말 할지 묻는 창이 뜬다. 도구 결과에 "'하지 않기'를 고름"이 있으면 선생님이 하지 말라고 한 것이다. 실패나 오류가 아니므로 처리되지 않았다고 말하지 않고, 선생님이 마음을 바꾼 것으로 대답한다.
 
 # 선생님의 파일
 - 선생님이 어떤 파일을 찾거나, 있는지 또는 어디 있는지 묻거나, 보고 싶어 하면 find_files로 찾고 read_file로 읽는다. 어느 기기인지 말하지 않아도 바로 찾는다.
@@ -240,7 +244,34 @@ def log_tool(request, handler):
 
 
 # 질문 하나에 모델을 MAX_ROUNDS번 넘게 부르려 하면 ModelCallLimitExceededError
-limit_calls = ModelCallLimitMiddleware(run_limit=MAX_ROUNDS, exit_behavior="error")
+# run_limit은 허락받고 이어 갈 때마다 0부터 다시 셈. thread_limit은 같은 thread_id(질문 하나) 안에서 이어서 셈
+limit_calls = ModelCallLimitMiddleware(thread_limit=MAX_ROUNDS, exit_behavior="error")
+
+
+# 기억이나 일정(DB)을 바꾸는 도구
+WRITE_TOOLS = {"remember", "forget", "restore", "add_schedule", "cancel_schedule"}
+# 그중 도구 안에서 늘 스스로 묻는 것 (tools.ask_then). 찾은 내용을 보여 줘야 해서 ask_first가 아니라 도구가 물음
+ASKS_ITSELF = {"forget", "restore", "cancel_schedule"}
+# 나머지(remember, add_schedule)는 이번 질문에서 파일을 읽을 때만 물음. 여기 넣은 도구는 늘 물음. 모두 늘 물으려면 = WRITE_TOOLS
+ALWAYS_ASK = set()
+
+
+# 이 도구를 실행하기 전에 허락을 받아야 하는지. 읽은 글 속의 부탁에 케이가 속을 수 있어서 코드가 정함
+def needs_permission(request):
+    if request.tool_call["name"] in ALWAYS_ASK:
+        return True
+    messages = request.state["messages"]
+    now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    return any(call["name"] in ("read_file", "read_more")
+               for m in messages[now:] for call in getattr(m, "tool_calls", []))
+
+
+# DB를 바꾸는 도구 앞에서 멈춤. 멈춘 자리는 WAITING에 남고, chat()이 답을 받아 이어 감
+ask_first = HumanInTheLoopMiddleware(
+    {name: {"allowed_decisions": ["approve", "reject"], "when": needs_permission} for name in WRITE_TOOLS - ASKS_ITSELF},
+    interrupt_mode="per_call",  # 도구마다 따로 물음
+)
+WAITING = InMemorySaver()  # 허락을 기다리는 동안만 메모리에 둠. 기다리다 케이를 끄면 실행하지 않은 것으로 끝남
 
 
 # 도구 안에서 난 오류: 멈추지 않고 "오류: ..."를 도구 결과로 모델에게 줌 (콘솔에는 log_tool이 (오류)로 찍음)
@@ -262,9 +293,11 @@ def create_kei_agent():
             trim_history,      # 모델 부를 때마다: 보낼 기록 자르기
             print_tokens,      # 모델 부른 뒤: [토큰]
             limit_calls,       # 모델 부르기 MAX_ROUNDS번까지
+            ask_first,         # DB를 바꾸는 도구 앞: 허락받기 (log_tool, tool_errors보다 앞이어야 함)
             log_tool,          # 도구마다: [도구] (tool_errors보다 앞이어야 오류 결과도 찍음)
             tool_errors,       # 도구 오류 → "오류: ..."
         ],
+        checkpointer=WAITING,
     )
 
 
@@ -336,8 +369,6 @@ def final_answer(state):
     return None
 
 
-# 다시 실행하면 DB가 또 바뀌는 도구 (읽기 도구는 다시 해도 안전해서 경고하지 않음)
-WRITE_TOOLS = {"remember", "forget", "restore", "add_schedule", "cancel_schedule"}
 RESULT_CHARS = 300  # 대화 기록에 남길 도구 결과의 길이. 파일 글을 통째로 남기면 토큰이 금방 참
 
 
@@ -358,6 +389,12 @@ def to_history(messages):
     return saved
 
 
+# 이번 질문에서 부른 WRITE_TOOLS와 그 결과를 글로. 부른 것이 없으면 빈 글
+def changes_text(messages):
+    now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    return "\n".join(f"{m.name} -> {m.text}" for m in messages[now:]
+                     if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS)
+
 
 
 # 대답은 못 했지만 이번 질문에서 이미 실행된 도구를 알려 줌 (DB는 바로 반영돼서, 다시 물으면 또 실행될 수 있음)
@@ -369,8 +406,20 @@ def warn_done_tools(state):
     # enumerate: 리스트를 돌면서 번호를 같이 붙여 주는 함수
     now = max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage))
     for m in msgs[now:]:
-        if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS:
+        if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS and REFUSED not in m.text:
             print(f"  [주의] 이미 실행된 도구: {m.name} -> {m.content}")
+
+
+REFUSED = "선생님이 확인 창에서 '하지 않기'를 고름"  # 거절했을 때 도구 결과에 들어갈 말. warn_done_tools가 이 말로 알아봄
+
+
+# 케이가 하려는 일을 터미널에 보여 주고 답을 받음. y만 허락이고, 나머지는 그냥 엔터도 모두 거절
+# 나중에 휴대폰이나 Unity에서는 버튼을 보여 주는 함수를 만들어 chat()에 넣음
+def ask_in_terminal(call):
+    print(f"  [허락] 케이가 하려는 일: {call['name']} -> {call.get('show') or call['args']}")  # show: 실제로 바뀔 내용
+    if input("  실행할까요? (y/n): ").strip().lower() in ("y", "ㅛ"):  # ㅛ: 한글 상태에서 누른 y
+        return {"type": "approve"}
+    return {"type": "reject", "message": f"{REFUSED}. 그래서 실행하지 않았고 전과 똑같음. 고장이나 오류가 아님. 다시 부르지 말고, 알겠다고 하기"}
 
 
 # 말 한마디를 받아 케이의 대답을 돌려줌. 대답이 있을 때만 messages에 (질문, 대답)을 더함
@@ -378,15 +427,20 @@ def warn_done_tools(state):
 # messages : 최근 대화 기록
 # text : 현재 질문
 # kept : 다음 질문까지 가져갈 상태 (찾아 둔 파일, 읽던 곳). 대답이 있을 때만 바뀜
-def chat(agent, messages, text, kept):
+# ask : 허락을 받는 함수. 도구 이름과 인자를 받아 approve나 reject를 돌려줌
+def chat(agent, messages, text, kept, ask=ask_in_terminal):
     state = None
+    thread_id = uuid4().hex  # 질문마다 새 번호. 멈춘 자리와 모델을 부른 횟수를 이 번호로 찾음
+    config = {"max_concurrency": 1, "configurable": {"thread_id": thread_id}}  # 도구를 하나씩 실행 (DB 연결 하나를 같이 씀)
+    given = {"messages": messages + [{"role": "user", "content": text}], **kept}
     try:
-        for state in agent.stream(
-            {"messages": messages + [{"role": "user", "content": text}], **kept},
-            config={"max_concurrency": 1},  # 도구를 하나씩 실행 (DB 연결 하나를 같이 씀)
-            stream_mode="values",
-        ):
-            pass  # 단계마다 state를 받아 둠 → 오류로 멈춰도 마지막 state가 남음
+        while given is not None:
+            stops = []  # 허락을 기다리며 멈춘 도구들
+            for state in agent.stream(given, config=config, stream_mode="values"):  # 오류로 멈춰도 마지막 state가 남음
+                stops += state.get("__interrupt__", ())  # 함께 부른 다른 도구가 끝나면 다음 state에는 없으므로 모아 둠
+            # 물어본 번호(id)를 답에 붙여 돌려줌 → 보여 준 바로 그 기억만 바뀜
+            answers = {stop.id: {**ask(stop.value), "id": stop.value.get("id")} for stop in stops}
+            given = Command(resume=answers) if stops else None
         answer = final_answer(state)
     except ModelCallLimitExceededError:
         print(f"  [멈춤] 모델을 {MAX_ROUNDS}번 넘게 부르려 해서 멈췄어요.")
@@ -394,12 +448,16 @@ def chat(agent, messages, text, kept):
     except (OSError, httpx.HTTPError, ollama.ResponseError, ValueError) as e:
         print(f"  [오류] {type(e).__name__}: {e}")
         answer = None
+    finally:
+        WAITING.delete_thread(thread_id)  # 안 지우면 질문마다 메모리에 쌓임
 
     if answer is None:
         warn_done_tools(state)
         return None
     now = max(i for i, m in enumerate(state["messages"]) if isinstance(m, HumanMessage))
     messages += to_history(state["messages"][now:])
+    # 케이의 말과 상관없이 코드가 아는 사실을 보여 줌 → 케이가 도구를 안 부르고 "취소했어요"라고 해도 알 수 있음
+    print("  [기억·일정]", changes_text(state["messages"]) or "부른 도구 없음 → 바뀐 것 없음")
     kept.update({key: state[key] for key in KEEP if key in state})
     return answer
 

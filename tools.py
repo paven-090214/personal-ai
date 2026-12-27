@@ -3,7 +3,7 @@ from typing import Annotated
 from langchain.tools import ToolRuntime
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
 import activity
 import docs_search
@@ -257,16 +257,31 @@ def read_more(runtime: ToolRuntime) -> str:
     return read_part(runtime, reading, reading["next"])
 
 
+# 실제로 바꿀 내용(show)을 보여 주며 멈추고, 허락받으면 그 번호(number)로 run을 실행. 거절이면 거절한 글을 돌려줌
+# 답을 받으면 도구가 처음부터 다시 실행됨 → 그 앞의 찾기도 다시 하므로, 새로 찾은 번호가 아니라 답에 붙어 온 번호를 씀
+def ask_then(run, name, number, show):
+    answer = interrupt({"name": name, "id": number, "show": show})
+    if answer["type"] != "approve":
+        return f"찾았지만, {answer['message']}"  # 이 말이 없으면 케이가 못 찾은 것처럼 말함
+    return run(answer["id"])
+
+
 @tool
 def forget(fact: Annotated[str, "지울 기억의 내용. 예: 선생님의 홈서버 사양"]) -> str:
     """선생님에 대해 저장한 기억 중 가장 비슷한 하나를 지운다. 지운 기억은 restore로 되살릴 수 있다."""
-    return memory.forget(fact)
+    memory_id, text = memory.find_to_forget(fact)
+    if memory_id is None:
+        return text  # 지울 것이 없으면 묻지 않음
+    return ask_then(memory.hide, "forget", memory_id, text)
 
 
 @tool
 def restore(fact: Annotated[str, "되살릴 기억의 내용. 예: 선생님의 윈도우 CPU"]) -> str:
     """지운 기억 중에서 하나를 되살린다. 선생님이 지운 기억을 다시 기억해 달라고 하거나, 잘못 지웠다고 하면 쓴다."""
-    return memory.restore(fact)
+    memory_id, text = memory.find_to_restore(fact)
+    if memory_id is None:
+        return text  # 되살릴 것이 없으면 묻지 않음
+    return ask_then(memory.unhide, "restore", memory_id, text)
 
 
 @tool
@@ -301,7 +316,10 @@ def add_schedule(
 @tool
 def cancel_schedule(schedule_id: Annotated[int, "취소할 일정의 번호. 예: 5"]) -> str:
     """선생님의 일정 하나를 번호로 취소한다. 번호는 일정 목록에 [번호]로 나온다."""
-    return schedule.cancel(schedule_id)
+    found_id, text = schedule.find_to_cancel(schedule_id)
+    if found_id is None:
+        return text  # 취소할 것이 없으면 묻지 않음
+    return ask_then(schedule.cancel, "cancel_schedule", found_id, text)
 
 
 MAX_SCHEDULE_DAYS = 31  # find_schedules로 한 번에 찾을 수 있는 최대 날 수 (결과가 너무 길어지지 않게)

@@ -85,6 +85,24 @@ def add(day, title, start_time="", note=""):
     return "저장했음: " + describe(row)
 
 
+# 취소할 일정 찾기: 그 번호의 일정을 (번호, 한 줄 글)로. 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
+def find_to_cancel(schedule_id):
+    if DB is None:
+        return None, "실패: DB에 연결되지 않았음"
+    try:
+        row = DB.cursor(row_factory=dict_row).execute(
+            "SELECT " + COLUMNS + " FROM schedules "
+            "WHERE id = %s AND deleted_at IS NULL",
+            (schedule_id,),
+        ).fetchone()
+    except psycopg.OperationalError:
+        return None, "실패: DB 연결이 끊겨서 일정을 찾지 못했음"
+    if row is None:
+        return None, "취소할 일정이 없음: 그 번호의 일정이 없거나 이미 취소됨"
+    return row["id"], describe(row)
+
+
+
 # 번호로 일정을 취소(숨김)하고 결과를 글로 돌려줌 (도구 결과)
 def cancel(schedule_id):
     if DB is None:
