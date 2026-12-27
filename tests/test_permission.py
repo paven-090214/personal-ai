@@ -1,7 +1,10 @@
 # 허락 창 시험. 진짜 모델과 DB는 쓰지 않음
+from datetime import date
+
+import psycopg
 import pytest
 from langchain.agents import create_agent
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import chat
 import files
@@ -163,3 +166,62 @@ def test_못_찾으면_까닭을_그대로_케이에게_줌(talk, monkeypatch, c
     monkeypatch.setattr(*find, lambda value: (None, "그런 것이 없음"))
     messages = talk([[call]])[3]
     assert [m["content"] for m in messages if m["role"] == "tool"] == ["그런 것이 없음"]  # "오류: ..."가 아님
+
+
+def test_읽기_도구가_붙인_값은_바뀐_것으로_보지_않음(capsys):
+    done = [("find_files", {"total": 2}), ("forget", False), ("forget", True)]
+    chat.warn_done_tools({"messages": [HumanMessage("질문")] + [
+        ToolMessage("결과", name=name, artifact=artifact, tool_call_id="1") for name, artifact in done]})
+    assert capsys.readouterr().out.count("이미 실행된 도구") == 1
+
+
+# DB 대신 정해 둔 한 줄(row)을 주는 가짜 연결. row가 오류면 그 오류를 냄
+class FakeDB:
+    def __init__(self, *rows):
+        self.rows = list(rows)
+
+    def cursor(self, **settings):
+        return self
+
+    def execute(self, *args):
+        return self
+
+    def fetchone(self):
+        row = self.rows.pop(0)
+        if isinstance(row, Exception):
+            raise row
+        return row
+
+
+PLAN = {"id": 3, "day": date(2099, 1, 5), "start_time": None, "title": "치과", "note": None}
+LOST = psycopg.OperationalError()
+
+
+# rows: 가짜 DB가 차례로 줄 답. None이면 DB에 연결 안 됨
+@pytest.mark.parametrize("module, run, rows, changed", [
+    (memory, lambda: memory.remember("커피"), [(True,)], True),
+    (memory, lambda: memory.remember("커피"), [(False,)], False),  # 이미 있음
+    (memory, lambda: memory.remember("커피"), [LOST], False),
+    (memory, lambda: memory.hide(1), [("커피",)], True),
+    (memory, lambda: memory.hide(1), [None], False),
+    (memory, lambda: memory.hide(1), [LOST], False),
+    (memory, lambda: memory.unhide(1), [("커피",)], True),
+    (memory, lambda: memory.unhide(1), [None], False),
+    (memory, lambda: memory.unhide(1), [psycopg.errors.UniqueViolation()], False),
+    (memory, lambda: memory.unhide(1), [LOST], False),
+    (schedule, lambda: schedule.add("2099-01-05", "치과"), [None, PLAN], True),
+    (schedule, lambda: schedule.add("2099-01-05", "치과"), [PLAN], False),  # 이미 있음
+    (schedule, lambda: schedule.add("2099-01-05", "치과"), [LOST], False),
+    (schedule, lambda: schedule.add("2099-01-05", "치과"), None, False),
+    (schedule, lambda: schedule.add("2000-01-05", "치과"), [], False),  # 지난 날짜
+    (schedule, lambda: schedule.add("내일", "치과"), [], False),
+    (schedule, lambda: schedule.cancel(3), [PLAN], True),
+    (schedule, lambda: schedule.cancel(3), [None], False),
+    (schedule, lambda: schedule.cancel(3), [LOST], False),
+    (schedule, lambda: schedule.cancel(3), None, False),
+])
+def test_정말_바뀌었는지를_맞게_돌려줌(monkeypatch, module, run, rows, changed):
+    monkeypatch.setattr(module, "DB", None if rows is None else FakeDB(*rows))
+    monkeypatch.setattr(memory, "embed_document", lambda text: [0.0])
+    text, result = run()
+    assert isinstance(text, str) and result is changed
