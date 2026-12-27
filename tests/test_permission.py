@@ -39,10 +39,10 @@ def talk(monkeypatch):
     monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([], True))
     monkeypatch.setattr(chat, "build_system", lambda *args: "시스템")
 
-    def run(rounds, answers=(), ask=None, memories=("홈서버", "남동생")):
+    def run(rounds, answers=(), ask=None, memories=("홈서버", "남동생"), last=AIMessage("끝")):
         replies = [AIMessage("", tool_calls=[{"name": name, "args": args, "id": f"{i}-{j}"}
                                              for j, (name, args) in enumerate(calls)])
-                   for i, calls in enumerate(rounds)] + [AIMessage("끝")]
+                   for i, calls in enumerate(rounds)] + [last]
         monkeypatch.setattr(chat, "create_agent", lambda model, **settings: create_agent(
             FakeModel(messages=iter(replies)), **settings))
         asked, left = [], list(answers)
@@ -87,7 +87,8 @@ def test_거절해도_다시_부르면_또_물음(talk):
 
 def test_허락해도_모델_부르기_제한은_이어서_셈(talk):
     reply, asked, done, messages = talk([[FORGET]] * 9, [True] * 9)
-    assert reply is None and len(asked) <= chat.MAX_ROUNDS and messages == []
+    assert reply is None and len(asked) <= chat.MAX_ROUNDS
+    assert messages[-1]["role"] == "tool"  # 대답은 없어도 한 일은 기록에 남음
 
 
 def test_묻는_동안_끄면_실행하지_않음(talk):
@@ -225,3 +226,27 @@ def test_정말_바뀌었는지를_맞게_돌려줌(monkeypatch, module, run, ro
     monkeypatch.setattr(memory, "embed_document", lambda text: [0.0])
     text, result = run()
     assert isinstance(text, str) and result is changed
+
+
+CUT = AIMessage("일정을", response_metadata={"done_reason": "length"})  # 말하다가 끊긴 글
+
+
+# changed: 도구마다 정말 바뀌었는지
+@pytest.mark.parametrize("rounds, answers, changed", [
+    ([[ADD]], [], [True]),  # 저장함
+    ([[FORGET]], [False], [False]),  # 거절함
+    ([[ADD, FORGET]], [False], [True, False]),  # 둘 중 하나만 됨
+])
+def test_대답을_못_해도_도구가_한_일은_기록에_남음(talk, rounds, answers, changed):
+    reply, asked, done, messages = talk(rounds, answers, last=CUT)
+    results = [m for m in messages if m["role"] == "tool"]
+    calls = [call["id"] for m in messages for call in m.get("tool_calls", [])]
+    assert reply is None and messages[0]["content"] == "질문"
+    assert calls == [m["tool_call_id"] for m in results]  # 부탁과 결과의 짝이 맞음
+    assert [m["artifact"] for m in results] == changed
+    assert messages[-1]["role"] == "tool"  # 끊긴 글은 안 남음
+
+
+def test_읽기만_하고_대답을_못_하면_기록이_없음(talk):
+    reply, asked, done, messages = talk([[READ]], last=CUT)
+    assert reply is None and messages == []

@@ -1,6 +1,6 @@
 import pytest
 # chat.py 시험. 진짜 모델과 DB는 쓰지 않음
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import chat
 
@@ -96,3 +96,37 @@ def test_케이를_껐다_켜면_찾은_목록을_이어_받음(saved, monkeypat
         monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
         chat.main()
     assert given == [KEPT["found_files"], ["새 목록"]]
+
+
+OTHER = {"device_id": "main", "path": "C:/다른 것.md"}
+
+
+# 대답을 못 했을 때: 이번에 바뀐 칸 → 다음 질문까지 남는 칸
+@pytest.mark.parametrize("changed, left", [
+    ({}, {"found_files", "reading"}),  # 파일은 안 건드림
+    ({"found_files": [OTHER]}, {"reading"}),  # 다른 파일을 찾음
+    ({"reading": {**OTHER, "next": 2}}, {"found_files"}),  # 다른 파일을 읽음
+    ({"reading": {**KEPT["reading"], "next": 8}}, {"found_files", "reading"}),  # 같은 파일을 더 읽음
+])
+def test_못_들은_파일은_비움(changed, left):
+    kept = dict(KEPT)
+    chat.drop_unheard({**KEPT, **changed}, kept)
+    assert kept == {key: KEPT[key] for key in left}  # 남은 것은 옛것 그대로. 읽던 곳도 4번째부터 다시 읽음
+
+
+def test_대답을_못_하고_껐다_켜도_한_일과_상태가_남음(saved, monkeypatch):
+    class Agent:  # 기억을 저장하고 빈 글로 끝남
+        def stream(self, state, **kwargs):
+            call = {"name": "remember", "args": {"fact": "커피"}, "id": "1"}
+            yield {**state, "messages": [HumanMessage("질문"), AIMessage("", tool_calls=[call]),
+                                         ToolMessage("저장했음", name="remember", tool_call_id="1", artifact=True), AIMessage("")]}
+
+    monkeypatch.setattr(chat, "init", lambda: None)
+    monkeypatch.setattr(chat, "create_kei_agent", Agent)
+    typed = iter(["질문", "q"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(typed))
+    chat.main()
+    messages = chat.load_history()
+    assert [m["role"] for m in messages[len(MESSAGES):]] == ["user", "assistant", "tool"]
+    assert messages[-1]["artifact"] is True
+    assert chat.load_state(messages) == KEPT

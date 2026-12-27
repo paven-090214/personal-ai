@@ -381,7 +381,8 @@ def to_history(messages):
             saved.append({"role": "user", "content": m.text})
         elif isinstance(m, ToolMessage):
             text = m.text if len(m.text) <= RESULT_CHARS else m.text[:RESULT_CHARS] + "\n(뒤는 기록에서 줄임. 필요하면 도구를 다시 부르기)"
-            saved.append({"role": "tool", "name": m.name, "tool_call_id": m.tool_call_id, "content": text})
+            saved.append({"role": "tool", "name": m.name, "tool_call_id": m.tool_call_id, "content": text,
+                          "artifact": m.artifact})  # 정말 바뀌었는지. 모델에게는 안 보냄
         elif m.tool_calls:
             saved.append({"role": "assistant", "content": m.text, "tool_calls": m.tool_calls})
         else:
@@ -395,6 +396,26 @@ def changes_text(messages):
     return "\n".join(f"{m.name} -> {m.text}" for m in messages[now:]
                      if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS)
 
+
+# 대답 없이 끝난 질문에서 기록에 남길 메시지: 질문부터 마지막 도구 결과까지
+# WRITE_TOOLS를 안 불렀으면 빈 목록. 끊긴 글은 마지막 도구 결과보다 뒤에 있어서 저절로 빠짐
+def unfinished(state):
+    if not state or not changes_text(state["messages"]):
+        return []
+    messages = state["messages"]
+    now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
+    last = max(i for i, m in enumerate(messages) if isinstance(m, ToolMessage))
+    return messages[now:last + 1]
+
+
+# 대답을 못 했으면 선생님은 이번에 찾거나 읽은 파일을 모름. 전과 달라진 것은 비움 → 옛 파일을 잘못 읽지 않고 다시 찾거나 물음
+def drop_unheard(state, kept):
+    if state.get("found_files") != kept.get("found_files"):
+        kept.pop("found_files", None)
+    before = kept.get("reading") or {}
+    after = state.get("reading") or {}
+    if before.get("path") != after.get("path"):  # 같은 파일을 이어 읽다 만 것이면 그대로 둠 → 못 들은 곳부터 다시 읽음
+        kept.pop("reading", None)
 
 
 # 대답은 못 했지만 이번 질문에서 이미 실행된 도구를 알려 줌 (DB는 바로 반영돼서, 다시 물으면 또 실행될 수 있음)
@@ -422,11 +443,11 @@ def ask_in_terminal(call):
     return {"type": "reject", "message": f"{REFUSED}. 그래서 실행하지 않았고 전과 똑같음. 고장이나 오류가 아님. 다시 부르지 말고, 알겠다고 하기"}
 
 
-# 말 한마디를 받아 케이의 대답을 돌려줌. 대답이 있을 때만 messages에 (질문, 대답)을 더함
+# 말 한마디를 받아 케이의 대답을 돌려줌. 오간 것을 messages에 더함. 대답이 없으면 WRITE_TOOLS를 불렀을 때만 도구 결과까지 더함
 # agent : 케이 에이전트
 # messages : 최근 대화 기록
 # text : 현재 질문
-# kept : 다음 질문까지 가져갈 상태 (찾아 둔 파일, 읽던 곳). 대답이 있을 때만 바뀜
+# kept : 다음 질문까지 가져갈 상태 (찾아 둔 파일, 읽던 곳). 대답이 있으면 새것으로 바꾸고, 없으면 drop_unheard를 봄
 # ask : 허락을 받는 함수. 도구 이름과 인자를 받아 approve나 reject를 돌려줌
 def chat(agent, messages, text, kept, ask=ask_in_terminal):
     state = None
@@ -453,6 +474,10 @@ def chat(agent, messages, text, kept, ask=ask_in_terminal):
 
     if answer is None:
         warn_done_tools(state)
+        left = to_history(unfinished(state))
+        if left:
+            messages += left
+            drop_unheard(state, kept)
         return None
     now = max(i for i, m in enumerate(state["messages"]) if isinstance(m, HumanMessage))
     messages += to_history(state["messages"][now:])
@@ -472,11 +497,11 @@ def main():
         if text == "q":
             break
         answer = chat(agent, messages, text, kept)
+        save_history(messages)  # 대답이 없어도 저장: 도구가 이미 한 일이 기록에 남았을 수 있음
+        save_state(messages, kept)  # 기록의 지문이 들어 있어서 늘 기록과 함께 저장
         if answer is None:
             print("[대답 없음] 다시 물어봐 주세요.")
         else:
-            save_history(messages)  # 대답이 있을 때만 바뀌니까 그때만 저장
-            save_state(messages, kept)
             print("케이:", answer)
 
 
