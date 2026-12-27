@@ -19,7 +19,7 @@ def test_끊긴_글은_대답도_기록도_아님():
     cut = AIMessage("다시 읽어 드릴게요.", response_metadata={"done_reason": "length"})
     assert chat.chat(FakeAgent(cut), messages, "질문", kept) is None
     assert messages == []
-    assert kept == {"found_files": ["옛 목록"]}
+    assert kept == {}  # 선생님이 못 들은 새 목록을 찾았으므로, 옛 목록도 비움
 
 
 def test_다_말한_대답은_기록에_남음():

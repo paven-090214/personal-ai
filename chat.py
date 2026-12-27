@@ -474,9 +474,8 @@ def chat(agent, messages, text, kept, ask=ask_in_terminal):
 
     if answer is None:
         warn_done_tools(state)
-        left = to_history(unfinished(state))
-        if left:
-            messages += left
+        messages += to_history(unfinished(state))
+        if state:  # 시작하자마자 실패하면 None
             drop_unheard(state, kept)
         return None
     now = max(i for i, m in enumerate(state["messages"]) if isinstance(m, HumanMessage))
