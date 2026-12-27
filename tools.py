@@ -34,8 +34,8 @@ def calculate(expression: Annotated[str, "예: 12 * (3 + 4)"]) -> str:
     return str(eval(expression))
 
 
-@tool
-def remember(fact: Annotated[str, "예: 선생님의 생일은 2월14일이다."]) -> str:
+@tool(response_format="content_and_artifact")
+def remember(fact: Annotated[str, "예: 선생님의 생일은 2월14일이다."]) -> tuple[str, bool]:
     """선생님에 대해 오래 기억할 정보를 저장한다."""
     return memory.remember(fact)
 
@@ -262,25 +262,25 @@ def read_more(runtime: ToolRuntime) -> str:
 def ask_then(run, name, number, show):
     answer = interrupt({"name": name, "id": number, "show": show})
     if answer["type"] != "approve":
-        return f"찾았지만, {answer['message']}"  # 이 말이 없으면 케이가 못 찾은 것처럼 말함
+        return f"찾았지만, {answer['message']}", False  # 이 말이 없으면 케이가 못 찾은 것처럼 말함
     return run(answer["id"])
 
 
-@tool
-def forget(fact: Annotated[str, "지울 기억의 내용. 예: 선생님의 홈서버 사양"]) -> str:
+@tool(response_format="content_and_artifact")
+def forget(fact: Annotated[str, "지울 기억의 내용. 예: 선생님의 홈서버 사양"]) -> tuple[str, bool]:
     """선생님에 대해 저장한 기억 중 가장 비슷한 하나를 지운다. 지운 기억은 restore로 되살릴 수 있다."""
     memory_id, text = memory.find_to_forget(fact)
     if memory_id is None:
-        return text  # 지울 것이 없으면 묻지 않음
+        return text, False  # 지울 것이 없으면 묻지 않음
     return ask_then(memory.hide, "forget", memory_id, text)
 
 
-@tool
-def restore(fact: Annotated[str, "되살릴 기억의 내용. 예: 선생님의 윈도우 CPU"]) -> str:
+@tool(response_format="content_and_artifact")
+def restore(fact: Annotated[str, "되살릴 기억의 내용. 예: 선생님의 윈도우 CPU"]) -> tuple[str, bool]:
     """지운 기억 중에서 하나를 되살린다. 선생님이 지운 기억을 다시 기억해 달라고 하거나, 잘못 지웠다고 하면 쓴다."""
     memory_id, text = memory.find_to_restore(fact)
     if memory_id is None:
-        return text  # 되살릴 것이 없으면 묻지 않음
+        return text, False  # 되살릴 것이 없으면 묻지 않음
     return ask_then(memory.unhide, "restore", memory_id, text)
 
 
@@ -302,23 +302,23 @@ def recall_activities(date: Annotated[str, "찾을 날짜. 예: 2026-12-21"]) ->
     return text
 
 
-@tool
+@tool(response_format="content_and_artifact")
 def add_schedule(
     day: Annotated[str, "날짜. 예: 2027-01-05. 올해인지 내년인지는 '지금 시각'을 보고 정한다."],
     title: Annotated[str, "할 일을 짧게. 예: 치과"],
     start_time: Annotated[str, "시작 시각(24시간). 예: 15:00. 모르면 빈 문자열"] = "",
     note: Annotated[str, "덧붙일 말. 없으면 빈 문자열"] = "",
-) -> str:
+) -> tuple[str, bool]:
     """선생님의 일정(약속, 마감처럼 그날이 지나면 끝나는 일)을 저장한다. 생일처럼 해마다 같은 사실은 remember를 쓴다."""
     return schedule.add(day, title, start_time, note)
 
 
-@tool
-def cancel_schedule(schedule_id: Annotated[int, "취소할 일정의 번호. 예: 5"]) -> str:
+@tool(response_format="content_and_artifact")
+def cancel_schedule(schedule_id: Annotated[int, "취소할 일정의 번호. 예: 5"]) -> tuple[str, bool]:
     """선생님의 일정 하나를 번호로 취소한다. 번호는 일정 목록에 [번호]로 나온다."""
     found_id, text = schedule.find_to_cancel(schedule_id)
     if found_id is None:
-        return text  # 취소할 것이 없으면 묻지 않음
+        return text, False  # 취소할 것이 없으면 묻지 않음
     return ask_then(schedule.cancel, "cancel_schedule", found_id, text)
 
 

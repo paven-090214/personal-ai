@@ -90,6 +90,7 @@ def random_memories(k=3, exclude=()):
         return None
 
 
+# 기억을 저장하고 (결과 글, 정말 바뀌었는지)를 돌려줌
 def remember(fact):
     try:
         row = DB.execute(
@@ -100,10 +101,10 @@ def remember(fact):
             (fact, str(embed_document(fact))),
         ).fetchone()
     except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음"
+        return "실패: 기억 DB 연결이 끊겨서 저장하지 못했음", False
     if row[0]:
-        return "저장했음"
-    return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음"
+        return "저장했음", True
+    return "이미 있음: 같은 기억이 있어서 시각만 지금으로 바꿨음", False
 
 
 # 지울 기억 찾기: 가장 비슷한 기억 하나의 (번호, 내용). 지울 것이 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
@@ -120,7 +121,7 @@ def find_to_forget(fact):
     return memory_id, target
 
 
-# 번호로 기억 하나를 숨기고 결과를 글로 돌려줌. 다시 찾지 않으므로 다른 기억이 지워지지 않음
+# 번호로 기억 하나를 숨기고 (결과 글, 정말 바뀌었는지)를 돌려줌. 다시 찾지 않으므로 다른 기억이 지워지지 않음
 def hide(memory_id):
     try:
         row = DB.execute(
@@ -130,10 +131,10 @@ def hide(memory_id):
             (memory_id,),
         ).fetchone()
     except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 지우지 못했음"
+        return "실패: 기억 DB 연결이 끊겨서 지우지 못했음", False
     if row is None:
-        return "지울 기억이 없음: 이미 지워진 기억임"
-    return "삭제했음: " + row[0]
+        return "지울 기억이 없음: 이미 지워진 기억임", False
+    return "삭제했음: " + row[0], True
 
 
 # 되살릴 기억 찾기: 숨긴 기억 중 가장 비슷한 하나의 (번호, 내용). 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
@@ -163,7 +164,7 @@ def find_to_restore(fact):
     return memory_id, target
 
 
-# 번호로 숨긴 기억 하나를 다시 보이게 하고 결과를 글로 돌려줌
+# 번호로 숨긴 기억 하나를 다시 보이게 하고 (결과 글, 정말 바뀌었는지)를 돌려줌
 def unhide(memory_id):
     try:
         row = DB.execute(
@@ -174,9 +175,9 @@ def unhide(memory_id):
         ).fetchone()
     # 숨김 문장과 같은 문장이 이미 존재하는 경우 발생하는 예외
     except psycopg.errors.UniqueViolation:
-        return "복구하지 않음: 같은 기억이 이미 보이는 상태로 있음"
+        return "복구하지 않음: 같은 기억이 이미 보이는 상태로 있음", False
     except psycopg.OperationalError:
-        return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음"
+        return "실패: 기억 DB 연결이 끊겨서 복구하지 못했음", False
     if row is None:
-        return "복구할 기억이 없음: 이미 되살린 기억임"
-    return "복구했음: " + row[0]
+        return "복구할 기억이 없음: 이미 되살린 기억임", False
+    return "복구했음: " + row[0], True

@@ -55,16 +55,16 @@ def upcoming(days=7):
     return between(today, today + timedelta(days=days - 1))
 
 
-# 일정을 저장하고 결과를 글로 돌려줌 (도구 결과). 지난 날짜는 저장하지 않음
+# 일정을 저장하고 (결과 글, 정말 바뀌었는지)를 돌려줌. 지난 날짜는 저장하지 않음
 def add(day, title, start_time="", note=""):
     try:
         d, t = parse(day, start_time)
     except ValueError:
-        return "오류: 날짜는 2026-12-21, 시각은 15:00처럼 써야 함"
+        return "오류: 날짜는 2026-12-21, 시각은 15:00처럼 써야 함", False
     if d < timeutil.now().date():
-        return "저장하지 않음: 오늘보다 지난 날짜임. 날짜(특히 연도)를 다시 확인해야 함"
+        return "저장하지 않음: 오늘보다 지난 날짜임. 날짜(특히 연도)를 다시 확인해야 함", False
     if DB is None:
-        return "실패: DB에 연결되지 않았음"
+        return "실패: DB에 연결되지 않았음", False
     try:
         cur = DB.cursor(row_factory=dict_row)
         same = cur.execute(
@@ -74,15 +74,15 @@ def add(day, title, start_time="", note=""):
             (d, t, title),
         ).fetchone()
         if same:
-            return "이미 있음: " + describe(same)
+            return "이미 있음: " + describe(same), False
         row = cur.execute(
             "INSERT INTO schedules (day, start_time, title, note) "
             "VALUES (%s, %s, %s, %s) RETURNING " + COLUMNS,
             (d, t, title, note or None),
         ).fetchone()
     except psycopg.OperationalError:
-        return "실패: DB 연결이 끊겨서 저장하지 못했음"
-    return "저장했음: " + describe(row)
+        return "실패: DB 연결이 끊겨서 저장하지 못했음", False
+    return "저장했음: " + describe(row), True
 
 
 # 취소할 일정 찾기: 그 번호의 일정을 (번호, 한 줄 글)로. 없거나 실패하면 (None, 까닭). DB는 바꾸지 않음
@@ -103,10 +103,10 @@ def find_to_cancel(schedule_id):
 
 
 
-# 번호로 일정을 취소(숨김)하고 결과를 글로 돌려줌 (도구 결과)
+# 번호로 일정을 취소(숨김)하고 (결과 글, 정말 바뀌었는지)를 돌려줌
 def cancel(schedule_id):
     if DB is None:
-        return "실패: DB에 연결되지 않았음"
+        return "실패: DB에 연결되지 않았음", False
     try:
         row = DB.cursor(row_factory=dict_row).execute(
             "UPDATE schedules SET deleted_at = now() "
@@ -114,7 +114,7 @@ def cancel(schedule_id):
             (schedule_id,),
         ).fetchone()
     except psycopg.OperationalError:
-        return "실패: DB 연결이 끊겨서 취소하지 못했음"
+        return "실패: DB 연결이 끊겨서 취소하지 못했음", False
     if row is None:
-        return "취소할 일정이 없음: 그 번호의 일정이 없거나 이미 취소됨"
-    return "취소했음: " + describe(row)
+        return "취소할 일정이 없음: 그 번호의 일정이 없거나 이미 취소됨", False
+    return "취소했음: " + describe(row), True

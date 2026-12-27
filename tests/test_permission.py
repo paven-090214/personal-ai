@@ -23,13 +23,13 @@ def talk(monkeypatch):
     left_memories = {}  # 번호 → 내용. 찾기는 늘 맨 앞의 것을 줌
     monkeypatch.setattr(memory, "find_to_forget", lambda fact: next(iter(left_memories.items()), (None, "지울 기억이 없음")))
     monkeypatch.setattr(memory, "hide", lambda number: done.append(("forget", left_memories.pop(number)))
-                        or "삭제했음" if number in left_memories else "이미 지워진 기억임")
-    monkeypatch.setattr(memory, "remember", lambda fact: done.append(("remember", fact)) or "저장했음")
+                        or ("삭제했음", True) if number in left_memories else ("이미 지워진 기억임", False))
+    monkeypatch.setattr(memory, "remember", lambda fact: done.append(("remember", fact)) or ("저장했음", True))
     monkeypatch.setattr(memory, "find_to_restore", lambda fact: (7, "등산을 좋아한다"))
-    monkeypatch.setattr(memory, "unhide", lambda number: done.append(("restore", number)) or "복구했음")
+    monkeypatch.setattr(memory, "unhide", lambda number: done.append(("restore", number)) or ("복구했음", True))
     monkeypatch.setattr(schedule, "find_to_cancel", lambda number: (number, "치과") if number == 3 else (None, "취소할 일정이 없음"))
-    monkeypatch.setattr(schedule, "cancel", lambda number: done.append(("cancel", number)) or "취소했음")
-    monkeypatch.setattr(schedule, "add", lambda *args: done.append(("add", args[1])) or "저장했음")
+    monkeypatch.setattr(schedule, "cancel", lambda number: done.append(("cancel", number)) or ("취소했음", True))
+    monkeypatch.setattr(schedule, "add", lambda *args: done.append(("add", args[1])) or ("저장했음", True))
     monkeypatch.setattr(files, "read", lambda path, start=0, stamp=None: done.append(("read", path)) or {
         "status": "ok", "parts": [("", "글")], "next": None, "total": 1, "stamp": [1, 1], "changed": False})
     monkeypatch.setattr(chat, "embed_query", lambda text: [0.0])
@@ -148,3 +148,18 @@ def test_바뀐_것이_없으면_없다고_보여_줌(talk, capsys):
     talk([[FORGET]], [True])
     out = capsys.readouterr().out
     assert "[기억·일정] forget -> 삭제했음" in out and "바뀐 것 없음" not in out
+
+
+def test_바뀐_것이_없으면_이미_실행됐다고_하지_않음(talk, capsys):
+    talk([[FORGET]] * 9, memories=())  # 지울 기억이 없음 → 모델만 6번 부르고 멈춤
+    assert "이미 실행된 도구" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("call, find", [
+    (FORGET, (memory, "find_to_forget")),
+    (("restore", {"fact": "등산"}), (memory, "find_to_restore")),
+    (("cancel_schedule", {"schedule_id": 9}), (schedule, "find_to_cancel"))])
+def test_못_찾으면_까닭을_그대로_케이에게_줌(talk, monkeypatch, call, find):
+    monkeypatch.setattr(*find, lambda value: (None, "그런 것이 없음"))
+    messages = talk([[call]])[3]
+    assert [m["content"] for m in messages if m["role"] == "tool"] == ["그런 것이 없음"]  # "오류: ..."가 아님

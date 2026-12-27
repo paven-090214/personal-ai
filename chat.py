@@ -406,11 +406,11 @@ def warn_done_tools(state):
     # enumerate: 리스트를 돌면서 번호를 같이 붙여 주는 함수
     now = max(i for i, m in enumerate(msgs) if isinstance(m, HumanMessage))
     for m in msgs[now:]:
-        if isinstance(m, ToolMessage) and m.name in WRITE_TOOLS and REFUSED not in m.text:
+        if isinstance(m, ToolMessage) and m.artifact:  # artifact: 도구가 글과 따로 붙인 "정말 바뀌었는지". 없으면 None
             print(f"  [주의] 이미 실행된 도구: {m.name} -> {m.content}")
 
 
-REFUSED = "선생님이 확인 창에서 '하지 않기'를 고름"  # 거절했을 때 도구 결과에 들어갈 말. warn_done_tools가 이 말로 알아봄
+REFUSED = "선생님이 확인 창에서 '하지 않기'를 고름"  # 거절했을 때 도구 결과에 들어갈 말
 
 
 # 케이가 하려는 일을 터미널에 보여 주고 답을 받음. y만 허락이고, 나머지는 그냥 엔터도 모두 거절
