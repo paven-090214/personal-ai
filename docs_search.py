@@ -78,6 +78,16 @@ def filter_related(query, merged, vector_results):
             or names & set(split_words(documents.chunk_text(chunk)))]
 
 
+# 찾은 조각마다 그 문서의 의미 점수(similarity)를 붙임. 한 문서에서 여러 조각을 찾았으면 가장 높은 점수
+# 키워드로만 찾아서 의미 점수를 모르면 0. 키워드 색인의 조각은 여러 질문이 함께 쓰므로, 고치지 않고 새 dict를 만듦
+def add_similarity(results, vector_results):
+    scores = {documents.chunk_key(chunk): score for score, chunk in vector_results}
+    best = {}  # {문서 번호: 가장 높은 의미 점수}
+    for _, chunk in results:
+        document_id = chunk["document_id"]
+        best[document_id] = max(best.get(document_id, 0), scores.get(documents.chunk_key(chunk), 0))
+    return [(score, {**chunk, "similarity": best[chunk["document_id"]]}) for score, chunk in results]
+
 
 # README와 책장 문서에서 관계있는 조각 k개 → ([(합친 점수, 조각)], 책장 검색 성공 여부)
 # 벡터와 키워드로 따로 찾아 등수로 합침. 책장이나 색인용 조각을 못 읽으면 README에서만 찾음
@@ -95,7 +105,8 @@ def search_docs(query, query_vector, k=3):
     keyword_index = README_KEYWORDS if rows is None else KEYWORD_INDEX
     keyword_results = search_keywords(query, keyword_index, k=CANDIDATES)
     merged = merge_by_rank(vector_results, keyword_results)
-    return filter_related(query, merged, vector_results)[:k], rows is not None
+    found = filter_related(query, merged, vector_results)[:k]
+    return add_similarity(found, vector_results), rows is not None
 
 
 # 찾은 조각에 같은 쪽의 앞뒤 조각을 이어 붙임 → [(점수, 넓힌 조각)], 등수 순서 그대로
@@ -133,7 +144,8 @@ def next_places(widened):
         while (document_id, chunk["revision"], following) in seen:
             following += 1
         places[document_id] = {"document_id": document_id, "revision": chunk["revision"],
-                               "path": chunk["path"], "location": chunk["location"], "next": following}
+                               "path": chunk["path"], "location": chunk["location"], "next": following,
+                               "similarity": chunk.get("similarity", 0)}
     return list(places.values())
 
 

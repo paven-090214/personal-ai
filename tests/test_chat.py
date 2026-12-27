@@ -137,12 +137,24 @@ def place(document_id, following):
     return {"document_id": document_id, "revision": 1, "path": f"{document_id}.pdf", "next": following}
 
 
+# 저절로 찾은 자리. 의미 점수가 붙음
+def found(document_id, following, similarity):
+    return {**place(document_id, following), "similarity": similarity}
+
+
+# 점수가 낮아 뒤에 둔 자리
+def weak(document_id, following, similarity):
+    return {**found(document_id, following, similarity), "weak": True}
+
+
 # new: 이번 질문으로 찾은 것 → 다음 질문까지 남는 것 (앞에서 11번 문서를 15까지, 21번 문서를 6까지 봤음)
 @pytest.mark.parametrize("new, reply, left", [
-    ([place(11, 5)], "대답", [place(11, 5), place(21, 6)]),  # 새로 찾은 것이 앞에, 같은 문서는 새 자리로
+    ([found(21, 9, 0.4)], "대답", [found(21, 9, 0.4), place(11, 15)]),  # 점수가 높으면 앞에, 새 자리로
+    ([found(21, 9, 0.39)], "대답", [place(11, 15), place(21, 6)]),  # 낮으면 순서도 자리도 그대로
+    ([found(17, 3, 0.3), found(15, 4, 0.5)], "대답", [found(15, 4, 0.5), place(11, 15), place(21, 6), weak(17, 3, 0.3)]),  # 섞여 있으면 나눔
     ([], "고마워요", [place(11, 15), place(21, 6)]),  # 못 찾았으면 그대로
     ([place(11, 5)], "", [place(11, 15), place(21, 6)]),  # 대답을 못 했으면 그대로
-    ([place(n, 1) for n in range(1, 5)], "대답", [*(place(n, 1) for n in range(1, 5)), place(11, 15)]),  # 5개까지만
+    ([found(n, 1, 0.5) for n in range(1, 5)], "대답", [*(found(n, 1, 0.5) for n in range(1, 5)), place(11, 15)]),  # 5개까지만
 ])
 def test_찾아본_책장_문서는_대답한_뒤에_기억함(new, reply, left):
     class Agent:
@@ -154,13 +166,53 @@ def test_찾아본_책장_문서는_대답한_뒤에_기억함(new, reply, left)
     assert kept == {"seen_docs": left}
 
 
+# 질문마다 저절로 찾은 것(turns)만 다른 긴 대화. tool은 마지막 질문에서 도구로 옮긴 자리
+def talk(kept, turns, tool=()):
+    for i, new in enumerate(turns):
+        moved = tool if i == len(turns) - 1 else ()
+
+        class Agent:
+            def stream(self, state, **kwargs):
+                seen = chat.add_places(state.get("seen_docs") or [], list(moved))
+                yield {**state, "messages": [HumanMessage("질문"), AIMessage("대답")], "new_docs": new,
+                       "seen_docs": seen, "moved_docs": [p["document_id"] for p in moved]}
+
+        chat.chat(Agent(), [], "질문", kept)
+    return [(p["document_id"], p["next"]) for p in kept["seen_docs"]]
+
+
+HEAP = [found(15, 4, 0.56), found(11, 14, 0.61), found(21, 6, 0.53)]  # 선생님 대화에서 진짜로 나온 값
+OTHER_DOCS = [found(14, 50, 0.38), found(17, 10, 0.34)]  # "출처가 어디야?"로 나온 상관없는 문서
+
+
+def test_상관없는_말이_이어져도_보던_문서가_앞에_남음():
+    turns = [HEAP, OTHER_DOCS, [found(10, 13, 0.34)], [found(12, 38, 0.33)], [found(1, 8, 0.39)]]
+    assert talk({}, turns)[:3] == [(15, 4), (11, 14), (21, 6)]
+
+
+def test_점수가_낮은_것끼리는_새로_찾은_것이_앞():  # kpl: 맞는 문서지만 0.30
+    assert talk({}, [HEAP, OTHER_DOCS, [found(17, 48, 0.3)]]) == [(15, 4), (11, 14), (21, 6), (17, 48), (14, 50)]
+
+
+def test_뒤에_둔_문서도_도구로_읽으면_앞으로_오고_자리를_지킴():
+    kept = {}
+    assert talk(kept, [HEAP, OTHER_DOCS], tool=[place(17, 20)])[0] == (17, 20)
+    assert (17, 20) in talk(kept, [[found(17, 48, 0.3)]])  # 다음 질문에서 점수 낮게 또 찾아도
+
+
+def test_저절로_찾은_것은_지금_읽는_것을_안_바꿈():
+    kept = {"reading": {"document_id": 11, "next": 15}}
+    talk(kept, [[found(11, 5, 0.6)]])
+    assert kept["reading"] == {"document_id": 11, "next": 15}
+
+
 def test_질문으로_찾은_책장_문서를_상태에_넣음(monkeypatch):
     chunk = {"document_id": 11, "revision": 1, "chunk_index": 13, "path": "11.pdf", "location": "9쪽", "content": "글"}
     monkeypatch.setattr(chat, "embed_query", lambda text: [0.0])
     monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([(1.0, chunk)], True))
     monkeypatch.setattr(chat.documents, "neighbors", lambda chunks: [])
     state = chat.prepare_question.before_agent({"messages": [HumanMessage("질문")]}, None)
-    assert state["new_docs"] == [{**place(11, 14), "location": "9쪽"}]
+    assert state["new_docs"] == [{**place(11, 14), "location": "9쪽", "similarity": 0}]
 
 
 def test_프롬프트에는_앞에서_본_문서와_새로_찾은_문서가_나뉘어_한_번씩_나옴():
@@ -176,8 +228,8 @@ def test_케이가_도구로_옮긴_자리는_저절로_찾은_자리에_덮이�
     class Agent:  # 11번은 도구로 15까지 읽음. 저절로 찾은 것은 11번의 5와 21번의 6
         def stream(self, state, **kwargs):
             yield {"messages": [HumanMessage("질문"), AIMessage("대답")], "seen_docs": [place(11, 15)],
-                   "new_docs": [place(11, 5), place(21, 6)], "moved_docs": [11]}
+                   "new_docs": [found(11, 5, 0.5), found(21, 6, 0.5)], "moved_docs": [11]}
 
     kept = {}
     chat.chat(Agent(), [], "질문", kept)
-    assert kept == {"seen_docs": [place(11, 15), place(21, 6)]}
+    assert kept == {"seen_docs": [place(11, 15), found(21, 6, 0.5)]}

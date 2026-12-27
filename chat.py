@@ -210,6 +210,9 @@ class KeiState(AgentState):
 
 
 KEEP = ("found_files", "reading", "seen_docs")  # 다음 질문까지 가져갈 칸
+# 저절로 찾은 문서의 의미 점수가 이 이상이면 앞에, 아래면 뒤에 기억함. 12-28에 진짜 대화 질문 56개를 재 보고 정함
+# 확실한 경계는 아님: 책장이 많이 늘거나 임베딩 모델을 바꾸면 다시 재기
+CLOSE = 0.4
 SEEN_DOCS = 5  # 기억할 책장 문서 수. 질문 하나에서 많으면 3개가 나옴
 
 
@@ -515,10 +518,18 @@ def chat(agent, messages, text, kept, ask=ask_in_terminal):
     # 케이의 말과 상관없이 코드가 아는 사실을 보여 줌 → 케이가 도구를 안 부르고 "취소했어요"라고 해도 알 수 있음
     print("  [기억·일정]", changes_text(state["messages"]) or "부른 도구 없음 → 바뀐 것 없음")
     kept.update({key: state[key] for key in KEEP if key in state})
-    # 케이가 도구로 찾거나 읽은 것 → 저절로 찾은 것 → 앞에서 본 것 순서로 남김. 같은 문서면 앞의 자리를 씀
+    # 앞 묶음부터 5개까지 남김. 같은 문서면 앞 묶음의 자리를 씀
+    # 점수가 낮은 것(weak)은 "출처가 어디야?" 같은 말로 나온 상관없는 문서일 수 있어, 보던 문서를 밀어내지 않게 뒤에 둠
     seen = kept.get("seen_docs") or []
     moved = [place for place in seen if place["document_id"] in (state.get("moved_docs") or [])]
-    places = docs_search.merge_places(docs_search.merge_places(moved, state.get("new_docs") or []), seen)
+    new = state.get("new_docs") or []
+    close = [place for place in new if place["similarity"] >= CLOSE]
+    weak = [{**place, "weak": True} for place in new if place["similarity"] < CLOSE]
+    seen_weak = [place for place in seen if place.get("weak")]  # 앞 질문에서 뒤에 둔 것
+    seen_close = [place for place in seen if not place.get("weak")]
+    places = []
+    for group in (moved, close, seen_close, weak, seen_weak):
+        places = docs_search.merge_places(places, group)
     if places:  # 새로 찾은 것이 없으면("고마워") 앞에서 본 문서가 그대로 남음
         kept["seen_docs"] = places[:SEEN_DOCS]
     return answer

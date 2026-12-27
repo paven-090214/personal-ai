@@ -120,7 +120,7 @@ def test_보여_준_조각_다음부터_이어_읽음(monkeypatch, found, expect
 def test_앞뒤를_못_읽으면_찾은_조각_다음부터(monkeypatch):
     monkeypatch.setattr(docs_search.documents, "neighbors", lambda chunks: None)  # DB 실패
     widened = docs_search.widen([(1.0, piece(1, 13))])
-    assert docs_search.next_places(widened) == [{"document_id": 1, "revision": 1, "path": "1.pdf", "location": "1쪽", "next": 14}]
+    assert docs_search.next_places(widened) == [{"document_id": 1, "revision": 1, "path": "1.pdf", "location": "1쪽", "next": 14, "similarity": 0}]
 
 
 def test_판이_다르면_따로_봄(monkeypatch):
@@ -158,3 +158,12 @@ def test_책장_문서를_이어_읽음(monkeypatch, start, stamp, pages, follow
 def test_책장_문서를_못_읽은_까닭을_나눠서_알림(monkeypatch, rows, start, status):
     monkeypatch.setattr(docs_search.documents, "load", lambda document_id: rows)
     assert docs_search.read(11, start, 2) == {"status": status}
+
+
+# 1번 문서는 두 곳을 찾음(0.35, 0.45), 2번은 의미 검색에 없고 키워드로만 찾음
+def test_문서마다_가장_높은_의미_점수를_붙임():
+    word_only = piece(2, 7)
+    results = [(0.03, piece(1, 4)), (0.02, word_only), (0.01, piece(1, 5))]
+    scored = docs_search.add_similarity(results, [(0.45, piece(1, 5)), (0.35, piece(1, 4)), (0.9, piece(3, 1))])
+    assert [(score, chunk["similarity"]) for score, chunk in scored] == [(0.03, 0.45), (0.02, 0), (0.01, 0.45)]
+    assert "similarity" not in word_only  # 키워드 색인의 조각은 그대로
