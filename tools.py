@@ -59,7 +59,7 @@ def with_state(runtime, text, **changes):
     return Command(update={"messages": [ToolMessage(text, tool_call_id=runtime.tool_call_id)], **changes})
 
 
-READ_TOOLS = ("read_file", "read_shelf", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
+READ_TOOLS = ("read_file", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
 FILE_TOOLS = ("find_files", *READ_TOOLS)
 WAIT_TEXT = "오류: 함께 부른 파일 도구의 결과를 먼저 보고 다시 부르기"
 
@@ -275,32 +275,32 @@ def read_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'�
 
 
 @tool
-def read_shelf(runtime: ToolRuntime, number: Annotated[int, "'내용을 찾아본 책장 문서'의 문서 번호. 예: 11"]) -> str:
-    """내용을 찾아본 책장 문서 하나를, 찾은 곳의 다음 부분부터 이어서 읽는다."""
-    if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
-        return WAIT_TEXT
-    # 앞 질문에서 본 자리가 먼저: "이어서"는 앞에서 보던 곳을 말하므로
-    places = docs_search.merge_places(runtime.state.get("seen_docs") or [], runtime.state.get("new_docs") or [])
-    for place in places:
-        if place["document_id"] == number:
-            return read_part(runtime, {**place, "stamp": place["revision"]}, place["next"])
-    numbers = ", ".join(str(place["document_id"]) for place in places) or "없음"
-    return f"오류: 찾아본 책장 문서 중에 {number}번은 없음. 읽을 수 있는 문서 번호: {numbers}"
-
-
-@tool
-def read_more(runtime: ToolRuntime) -> str:
-    """읽던 파일이나 책장 문서의 다음 부분을 이어서 읽는다."""
+def read_more(
+    runtime: ToolRuntime,
+    document_id: Annotated[int, "'내용을 찾아본 책장 문서'를 읽을 때 그 문서 번호. 예: 11. 읽던 파일을 그대로 이어 읽으면 0"] = 0,
+) -> str:
+    """읽던 파일이나, 내용을 찾아본 책장 문서를 본 곳의 다음 부분부터 이어서 읽는다."""
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
     reading = runtime.state.get("reading")
-    if not reading:
-        seen = runtime.state.get("seen_docs")
-        if seen:
-            return (f"읽던 파일은 없지만, 앞에서 찾아본 책장 문서는 있음: {' / '.join(map(docs_search.describe_place, seen))}. "
-                    "선생님이 말한 것이 이 중 하나면 되묻지 말고 바로 그 번호로 read_shelf를 부르기. 어느 것인지 정말 모를 때만 묻기")
+    # 읽던 문서의 번호를 줘도 읽던 자리부터: 말할 때마다 저절로 도는 검색이 seen_docs의 자리를 바꿀 수 있어서
+    if reading and document_id in (0, reading.get("document_id")):
+        return read_part(runtime, reading, reading["next"])
+    # 앞 질문에서 본 자리가 먼저: "이어서"는 앞에서 보던 곳을 말하므로
+    seen = runtime.state.get("seen_docs") or []
+    places = docs_search.merge_places(seen, runtime.state.get("new_docs") or [])
+    for place in places:
+        if place["document_id"] == document_id:
+            return read_part(runtime, {**place, "stamp": place["revision"]}, place["next"])
+    if document_id:
+        numbers = ", ".join(str(place["document_id"]) for place in places) or "없음"
+        return f"오류: 찾아본 책장 문서 중에 {document_id}번은 없음. 읽을 수 있는 문서 번호: {numbers}"
+    if not places:
         return "읽던 파일이 없음 (마지막에 못 읽었거나, 케이를 껐다 켬). 다른 도구를 부르지 말고, 어느 파일을 읽을지 묻기"
-    return read_part(runtime, reading, reading["next"])
+    before = " / ".join(map(docs_search.describe_place, seen)) or "없음"
+    now = " / ".join(map(docs_search.describe_place, places[len(seen):])) or "없음"
+    return (f"읽던 파일은 없지만 책장 문서는 있음. 앞 질문에서 찾아본 것: {before}. 이번 질문으로 저절로 찾은 것: {now}. "
+            "선생님이 말한 것이 이 중 하나면 되묻지 말고 바로 그 문서 번호를 넣어 read_more를 다시 부르기. 어느 것인지 정말 모를 때만 묻기")
 
 
 # 실제로 바꿀 내용(show)을 보여 주며 멈추고, 허락받으면 그 번호(number)로 run을 실행. 거절이면 거절한 글을 돌려줌
@@ -397,5 +397,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_shelf, read_more, forget, restore,
+ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_more, forget, restore,
        recall_activities, add_schedule, cancel_schedule, find_schedules]

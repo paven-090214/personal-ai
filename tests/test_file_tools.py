@@ -257,7 +257,7 @@ def test_찾기만_했으면_아직_읽지_않았다고_알림(reads):
 
 # 책장 문서: 조각 다섯 개를 한 번에 두 개씩 읽음 (test_docs_search의 가짜 문서)
 SHELF = {"document_id": 11, "revision": 2, "path": "힙.pdf", "next": 1}
-READ_SHELF = ("read_shelf", {"number": 11})
+READ_SHELF = ("read_more", {"document_id": 11})
 
 
 @pytest.fixture
@@ -295,7 +295,7 @@ def test_책장_문서를_못_읽으면_까닭을_알림(monkeypatch, rows, foll
 
 
 def test_찾아보지_않은_책장_문서는_읽지_않음(shelf):
-    state = run([[("read_shelf", {"number": 1})]], seen_docs=[SHELF], found_files=[OLD])
+    state = run([[("read_more", {"document_id": 1})]], seen_docs=[SHELF], found_files=[OLD])
     assert "읽을 수 있는 문서 번호: 11" in state["messages"][2].text
 
 
@@ -324,3 +324,50 @@ def test_케이가_찾은_책장_문서도_이어_읽음(shelf, monkeypatch):
 def test_읽던_파일이_없으면_찾아본_책장_문서를_알려_줌():
     state = run([[("read_more", {})]], seen_docs=[{**SHELF, "location": "9쪽"}])
     assert "문서 11: 힙.pdf (본 곳: 9쪽)" in state["messages"][2].text
+
+
+# 책장 문서를 3번째 조각까지 읽음. 저절로 도는 검색이 seen_docs의 자리만 1로 되돌려 놓은 상태
+READING_SHELF = {"document_id": 11, "path": "힙.pdf", "next": 3, "total": 5, "stamp": 2}
+
+
+# 번호를 안 줘도, 0을 줘도, 읽던 문서의 번호를 줘도 읽던 자리부터
+@pytest.mark.parametrize("args", [{}, {"document_id": 0}, {"document_id": 11}])
+def test_읽던_책장_문서는_검색된_자리가_아니라_읽던_자리부터(shelf, args):
+    state = run([[("read_more", args)]], reading=READING_SHELF, seen_docs=[SHELF], new_docs=[{**SHELF, "next": 2}])
+    assert "5조각 중 4~5번째" in state["messages"][2].text
+
+
+def test_끝까지_읽은_책장_문서는_검색돼도_되돌아가지_않음(shelf):
+    state = run([[READ_SHELF]], reading={**READING_SHELF, "next": None}, seen_docs=[SHELF])
+    assert "문서의 끝까지 봤음" in state["messages"][2].text
+
+
+def test_읽던_책장_문서가_바뀌었으면_처음부터_읽음(shelf):
+    state = run([[READ_SHELF]], reading={**READING_SHELF, "stamp": 1}, seen_docs=[SHELF])
+    assert "그사이 바뀌어서" in state["messages"][2].text and "5조각 중 1~2번째" in state["messages"][2].text
+
+
+# 읽던 PC 파일과 찾아본 책장 문서가 함께 있으면: 번호가 없으면 파일, 있으면 문서
+def test_번호가_있으면_책장_문서_없으면_읽던_파일(shelf, reads):
+    state = run([[("read_more", {})]], reading=READING, seen_docs=[SHELF])
+    assert reads == [(OLD["path"], 4)]
+    state = run([[READ_SHELF]], reading=READING, seen_docs=[SHELF])
+    assert "5조각 중 2~3번째" in state["messages"][2].text and len(reads) == 1
+
+
+def test_읽던_것이_없으면_이번에_찾은_문서도_나눠서_알려_줌():
+    state = run([[("read_more", {})]], seen_docs=[SHELF], new_docs=[{**SHELF, "document_id": 21, "path": "정렬.pdf"}])
+    before, now = state["messages"][2].text.split("이번 질문으로 저절로 찾은 것")
+    assert "문서 11" in before and "문서 21" in now
+    state = run([[("read_more", {})]], new_docs=[SHELF])
+    assert "문서 11" in state["messages"][2].text
+
+
+def test_책장_문서도_질문_하나에_두_번까지만_읽음(shelf):
+    state = run([[READ_SHELF], [READ_SHELF], [READ_SHELF]], seen_docs=[{**SHELF, "next": 0}])
+    assert "2번까지만" in state["messages"][6].text
+
+
+def test_책장_문서_둘을_함께_부르면_하나는_미룸(shelf):
+    state = run([[READ_SHELF, ("read_more", {})]], seen_docs=[SHELF])
+    assert tools.WAIT_TEXT in state["messages"][3].text

@@ -76,7 +76,7 @@ def test_저장은_파일을_읽을_때만_물음(talk):
 
 
 def test_책장_문서를_이어_읽어도_저장은_물음(talk):  # 문서 번호가 틀려 못 읽었어도 물음
-    assert talk([[("read_shelf", {"number": 11})], [REMEMBER]], [False])[1:3] == (["remember"], [])
+    assert talk([[("read_more", {"document_id": 11})], [REMEMBER]], [False])[1:3] == (["remember"], [])
 
 
 def test_여러_개면_하나만_허락할_수_있음(talk):
