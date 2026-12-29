@@ -371,3 +371,16 @@ def test_책장_문서도_질문_하나에_두_번까지만_읽음(shelf):
 def test_책장_문서_둘을_함께_부르면_하나는_미룸(shelf):
     state = run([[READ_SHELF, ("read_more", {})]], seen_docs=[SHELF])
     assert tools.WAIT_TEXT in state["messages"][3].text
+
+
+# 책장 검색과 이어 읽기를 함께 부르면 읽기만 미룸. 다시 부르면 앞에서 본 자리(1)가 아니라 새로 찾은 자리(3)부터
+# seen: 앞에서 본 문서. 비어 있으면 처음 찾은 문서
+@pytest.mark.parametrize("seen", [[SHELF], []])
+def test_책장_검색과_함께_부른_이어_읽기는_미룸(shelf, monkeypatch, seen):
+    chunk = {"document_id": 11, "chunk_index": 2, "path": "힙.pdf", "revision": 2, "location": "1쪽", "content": "글"}
+    monkeypatch.setattr(tools, "embed_query", lambda text: [0.0])
+    monkeypatch.setattr(tools.docs_search, "search_docs", lambda query, vector: ([(1.0, chunk)], True))
+    monkeypatch.setattr(tools.docs_search.documents, "neighbors", lambda chunks: [])
+    state = run([[("search_documents", {"query": "삽입"}), READ_SHELF], [READ_SHELF]], seen_docs=seen)
+    assert state["messages"][3].text == tools.WAIT_TEXT
+    assert "5조각 중 4~5번째" in state["messages"][5].text

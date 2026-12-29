@@ -61,18 +61,18 @@ def with_state(runtime, text, **changes):
 
 READ_TOOLS = ("read_file", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
 FILE_TOOLS = ("find_files", *READ_TOOLS)
-WAIT_TEXT = "오류: 함께 부른 파일 도구의 결과를 먼저 보고 다시 부르기"
+WAIT_TEXT = "오류: 함께 부른 다른 도구의 결과를 먼저 보고 다시 부르기"
 
 
 # 모델의 한 대답에 든 도구들(calls) 중 call_id를 다음으로 미뤄야 하는지
 # 함께 부른 도구는 서로의 결과를 못 봄. 그래서 파일 도구는 첫 번째만 하고, read_file끼리만 함께 됨 (같은 목록의 번호로 읽어서)
+# read_more는 앞에 search_documents가 있어도 미룸: 새로 찾은 자리를 못 보고 옛 자리부터 읽게 되어서
 def must_wait(calls, call_id):
-    names = []
-    for call in calls:
-        if call["name"] in FILE_TOOLS:
-            names.append(call["name"])
-        if call["id"] == call_id:
-            break
+    ids = [call["id"] for call in calls]
+    names = [call["name"] for call in calls[:ids.index(call_id) + 1]]  # 이 도구까지 부른 이름들. 마지막이 이 도구
+    if names[-1] == "read_more" and "search_documents" in names:
+        return True
+    names = [name for name in names if name in FILE_TOOLS]
     return len(names) > 1 and set(names) != {"read_file"}
 
 
