@@ -70,7 +70,7 @@ def main():
 
     library = documents.library_dir()
     files, errors = scan(library)  # 처리 전에 다 훑음 = 발견한 파일 목록 (GPT의 seen_paths)
-    saved = documents.all_documents()
+    saved = documents.library_documents()
     print(f"library: {library} (파일 {len(files)}개)")
 
     tika_on = readers.tika_alive()

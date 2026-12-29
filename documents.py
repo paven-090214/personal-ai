@@ -37,10 +37,12 @@ def chunk_key(chunk):
     return chunk["document_id"], chunk["revision"], chunk["chunk_index"]
 
 
-# 모든 문서 (숨긴 것도). ingest가 폴더와 비교할 때 씀: {경로: 문서}
-def all_documents():
+# library에서 온 모든 문서 (숨긴 것도). ingest가 폴더와 비교할 때 씀: {경로: 문서}
+# 기기에서 넣은 문서는 library 폴더에 없으므로, 여기에 섞이면 ingest가 숨겨 버림
+def library_documents():
     rows = DB.cursor(row_factory=dict_row).execute(
-        "SELECT id, path, title, file_hash, index_version, revision, deleted_at FROM documents"
+        "SELECT id, path, title, file_hash, index_version, revision, deleted_at FROM documents "
+        "WHERE source = 'library'"
     ).fetchall()
     return {row["path"]: row for row in rows}
 
@@ -154,7 +156,8 @@ def all_chunks():
 
 
 
-# life가 읽을 수 있는 문서: 숨기지 않았고 조각이 있는 것 (경로 순). 실패하면 None (없으면 [])
+# life가 읽을 수 있는 문서: library에서 왔고, 숨기지 않았고, 조각이 있는 것 (경로 순). 실패하면 None (없으면 [])
+# 기기에서 넣은 문서는 선생님의 개인 파일일 수 있어서, 혼자 지내는 케이에게는 주지 않음
 def readable():
     if DB is None:
         return None
@@ -164,7 +167,7 @@ def readable():
             SELECT d.id, d.path, d.title, d.revision, count(*) AS parts
             FROM documents d
             JOIN doc_chunks c ON c.document_id = d.id
-            WHERE d.deleted_at IS NULL
+            WHERE d.deleted_at IS NULL AND d.source = 'library'
             GROUP BY d.id
             ORDER BY d.path
             """

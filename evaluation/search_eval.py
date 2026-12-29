@@ -258,6 +258,9 @@ def main():
     db = connect()
     if db is None:
         return
+    # 이 연결에서만 documents라는 이름이 library 문서만 가리킴 (진짜 표는 그대로, 연결이 끝나면 사라짐)
+    # 기기에서 넣은 문서가 섞이면 옛 점수와 견줄 수 없어서
+    db.execute("CREATE TEMP VIEW documents AS SELECT * FROM public.documents WHERE source = 'library'")
     documents.init(db)
     docs_search.init()
 
