@@ -47,24 +47,45 @@ def library_documents():
     return {row["path"]: row for row in rows}
 
 
+# 출처가 같은 문서 하나 (숨긴 것도). 없으면 None. device_id가 None이면 library 문서라 path로 찾음
+def find_source(path, device_id, source_path):
+    if device_id is None:
+        where, values = "source = 'library' AND path = %s", (path,)
+    else:
+        where, values = "source = 'device' AND device_id = %s AND source_path = %s", (device_id, source_path)
+    return DB.cursor(row_factory=dict_row).execute(
+        f"SELECT id, path, file_hash, index_version, deleted_at FROM documents WHERE {where}", values
+    ).fetchone()
+
+
+# 내용이 똑같은 문서 하나 (숨긴 것은 뺌). 없으면 None
+def find_same(file_hash):
+    return DB.cursor(row_factory=dict_row).execute(
+        "SELECT id, path, device_id, source_path FROM documents "
+        "WHERE file_hash = %s AND deleted_at IS NULL ORDER BY id LIMIT 1",
+        (file_hash,),
+    ).fetchone()
+
+
 # 문서와 조각을 한 번에 저장. old가 있으면 그 문서를 새 조각으로 바꿈
 # chunks: [(위치, 본문), ...], vectors: 조각마다 임베딩 (순서가 같아야 함)
 # 트랜잭션: 중간에 실패하면 모두 취소되어 옛 문서와 조각이 그대로 남음
-def save(path, title, file_hash, index_version, chunks, vectors, old=None):
+# device_id, source_path: 기기에서 넣은 문서면 원본이 있는 기기와 전체 경로. library 문서면 둘 다 None
+def save(path, title, file_hash, index_version, chunks, vectors, old=None, device_id=None, source_path=None):
     with DB.transaction():
         if old is None:
             document_id = DB.execute(
-                "INSERT INTO documents (path, title, file_hash, index_version) "
-                "VALUES (%s, %s, %s, %s) RETURNING id",
-                (path, title, file_hash, index_version),
+                "INSERT INTO documents (path, title, file_hash, index_version, source, device_id, source_path) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (path, title, file_hash, index_version, "device" if device_id else "library", device_id, source_path),
             ).fetchone()[0]
         else:
             document_id = old["id"]
             DB.execute(
-                "UPDATE documents SET title = %s, file_hash = %s, index_version = %s, "
+                "UPDATE documents SET path = %s, title = %s, file_hash = %s, index_version = %s, source_path = %s, "
                 "revision = revision + 1, updated_at = now(), deleted_at = NULL "
                 "WHERE id = %s",
-                (title, file_hash, index_version, document_id),
+                (path, title, file_hash, index_version, source_path, document_id),
             )
             DB.execute("DELETE FROM doc_chunks WHERE document_id = %s", (document_id,))
 

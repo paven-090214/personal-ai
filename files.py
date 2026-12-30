@@ -1,3 +1,4 @@
+import hashlib
 import os
 import platform
 import re
@@ -275,11 +276,22 @@ def stamp_of(real):
     return [info.st_mtime_ns, info.st_size]
 
 
-# locate가 준 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 비밀 열쇠가 든 파일이면 None
-def load(real):
+# 파일 내용의 지문 (sha256). 도장과 달리 내용을 다 읽으므로, 허락받은 그 내용인지 확실히 알 수 있음
+def hash_of(real):
+    with open(real, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+# locate가 준 파일을 열어도 되는지. 비밀 열쇠가 든 파일이면 False, 너무 크면 ValueError
+def can_open(real):
     if real.stat().st_size > MAX_MB * 1_000_000:
         raise ValueError(f"{MAX_MB}MB보다 큰 파일")
-    if has_key(real):  # 홈서버(Tika)로 보내기 전에 막음
+    return not has_key(real)
+
+
+# locate가 준 파일을 열어 800자 이하 조각들로 → [(위치, 글), ...]. 비밀 열쇠가 든 파일이면 None
+def load(real):
+    if not can_open(real):  # 홈서버(Tika)로 보내기 전에 막음
         return None
     return chunk_by_length(readers.read(real))
 
