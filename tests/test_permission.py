@@ -18,6 +18,12 @@ REMEMBER = ("remember", {"fact": "커피"})
 ADD = ("add_schedule", {"day": "2027-01-05", "title": "치과"})
 
 
+# 새 도구를 만들고 언제 물을지 정하는 것을 잊으면 여기서 실패함
+def test_모든_도구에_묻는_때가_정해져_있음():
+    assert set(chat.ASK_WHEN) == {tool.name for tool in chat.tools.ALL}
+    assert set(chat.ASK_WHEN.values()) <= {"never", "inside", "reading", "always"}
+
+
 # 도구를 적어 둔 순서대로 부르는 케이와 대화 한 번 → (대답, 물어본 도구들, 실행한 것들). answers: y는 True
 @pytest.fixture
 def talk(monkeypatch):
@@ -142,7 +148,7 @@ def test_일정_취소도_내용을_보여_주고_물음(talk):
 
 
 def test_늘_묻기로_바꾸면_저장도_물음(talk, monkeypatch):
-    monkeypatch.setattr(chat, "ALWAYS_ASK", chat.WRITE_TOOLS)
+    monkeypatch.setitem(chat.ASK_WHEN, "remember", "always")
     assert talk([[REMEMBER, FORGET]], [False, False])[1:3] == (["remember", "forget"], [])  # forget은 한 번만 물음
 
 
@@ -155,7 +161,7 @@ def test_바뀐_것이_없으면_없다고_보여_줌(talk, capsys):
     assert "바뀐 것 없음" in capsys.readouterr().out
     talk([[FORGET]], [True])
     out = capsys.readouterr().out
-    assert "[기억·일정] forget -> 삭제했음" in out and "바뀐 것 없음" not in out
+    assert "[기억·일정·책장] forget -> 삭제했음" in out and "바뀐 것 없음" not in out
 
 
 def test_바뀐_것이_없으면_이미_실행됐다고_하지_않음(talk, capsys):

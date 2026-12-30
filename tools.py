@@ -4,11 +4,13 @@ from langchain.tools import ToolRuntime
 from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.types import Command, interrupt
+from psycopg import OperationalError
 
 import activity
 import docs_search
 import files
 import memory
+import shelf
 import schedule
 import timeutil
 from embedding import embed_query
@@ -60,12 +62,12 @@ def with_state(runtime, text, **changes):
 
 
 READ_TOOLS = ("read_file", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
-FILE_TOOLS = ("find_files", *READ_TOOLS)
+FILE_TOOLS = ("find_files", "index_file", *READ_TOOLS)
 WAIT_TEXT = "오류: 함께 부른 다른 도구의 결과를 먼저 보고 다시 부르기"
 
 
 # 모델의 한 대답에 든 도구들(calls) 중 call_id를 다음으로 미뤄야 하는지
-# 함께 부른 도구는 서로의 결과를 못 봄. 그래서 파일 도구는 첫 번째만 하고, read_file끼리만 함께 됨 (같은 목록의 번호로 읽어서)
+# 함께 부른 도구는 서로의 결과를 못 봄. 그래서 파일 도구는 첫 번째만 하고, read_file끼리나 index_file끼리만 함께 됨 (같은 목록의 번호를 써서)
 # read_more는 앞에 search_documents가 있어도 미룸: 새로 찾은 자리를 못 보고 옛 자리부터 읽게 되어서
 def must_wait(calls, call_id):
     ids = [call["id"] for call in calls]
@@ -73,7 +75,7 @@ def must_wait(calls, call_id):
     if names[-1] == "read_more" and "search_documents" in names:
         return True
     names = [name for name in names if name in FILE_TOOLS]
-    return len(names) > 1 and set(names) != {"read_file"}
+    return len(names) > 1 and set(names) not in ({"read_file"}, {"index_file"})
 
 
 # "jpg, .PAK" → {".jpg", ".pak"}. 케이가 말한 그대로 씀 (ppt와 pptx를 함께 찾을지는 케이가 정함)
@@ -258,20 +260,27 @@ def read_part(runtime, file, start):
     return with_state(runtime, text, **reading_changes(reading))
 
 
+# '찾아 둔 파일'에서 number번 파일을 고름 → (파일, ""). 고를 수 없으면 (None, 모델에게 줄 까닭)
+# verb: 고른 뒤에 할 일. "읽" 또는 "넣"
+def pick_found(runtime, number, verb):
+    found = runtime.state.get("found_files") or []
+    if not found:
+        return None, (f"아직 {verb}지 않았음. 찾아 둔 파일 목록이 비어 있음 (마지막에 못 찾았거나, 케이를 껐다 켬). "
+                      f"선생님이 파일 이름을 말했으면 되묻지 말고 바로 find_files로 찾아서 {verb}기. 어느 파일인지 모를 때만 묻기")
+    if runtime.state.get("dropped"):
+        return None, f"오류: {', '.join(runtime.state['dropped'])} 조건이 다른 후보라 아직 {verb}지 않음. 후보를 알려 주고, 이 파일이 맞는지 묻기"
+    if not 1 <= number <= len(found):
+        return None, f"오류: 번호는 1부터 {len(found)}까지임"
+    return found[number - 1], ""
+
+
 @tool
 def read_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'의 [번호]. 예: 2"]) -> str:
     """find_files로 찾아 둔 파일 하나를 처음부터 읽는다. 길면 앞부분만 준다."""
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
-    found = runtime.state.get("found_files") or []
-    if not found:
-        return ("아직 읽지 않았음. 찾아 둔 파일 목록이 비어 있음 (마지막에 못 찾았거나, 케이를 껐다 켬). "
-                "선생님이 파일 이름을 말했으면 되묻지 말고 바로 find_files로 찾아서 읽기. 어느 파일인지 모를 때만 묻기")
-    if runtime.state.get("dropped"):
-        return f"오류: {', '.join(runtime.state['dropped'])} 조건이 다른 후보라 아직 읽지 않음. 후보를 알려 주고, 이 파일이 맞는지 묻기"
-    if not 1 <= number <= len(found):
-        return f"오류: 번호는 1부터 {len(found)}까지임"
-    return read_part(runtime, found[number - 1], 0)
+    file, problem = pick_found(runtime, number, "읽")
+    return read_part(runtime, file, 0) if file else problem
 
 
 @tool
@@ -310,6 +319,65 @@ def ask_then(run, name, number, show):
     if answer["type"] != "approve":
         return f"찾았지만, {answer['message']}", False  # 이 말이 없으면 케이가 못 찾은 것처럼 말함
     return run(answer["id"])
+
+
+INDEX_ACTIONS = {  # shelf.look이 알려 준 할 일(action) → 허락 창에 보여 줄 말
+    "new": "책장에 새로 넣기",
+    "update": "바뀐 내용으로 책장에 다시 넣기",
+    "restore": "책장에서 뺐던 문서를 되살리기",
+    "move": "옮긴 파일로 보고, 책장에 적힌 위치를 바꾸기",
+}
+INDEX_ERRORS = {  # shelf.look과 put의 결과 중 넣지 않은 것 → 모델에게 줄 글
+    **READ_ERRORS,
+    "same": "이미 책장에 있고 바뀐 것도 없음. 다시 넣을 필요가 없음",
+    "twin": "내용이 똑같은 문서가 이미 책장에 있음",
+    "changed": "허락받는 사이에 파일이 바뀜. 바뀐 파일을 넣을지 선생님에게 다시 묻기",
+    "long": f"너무 긴 파일임. {shelf.MAX_PIECES}조각까지만 넣을 수 있음",
+}
+
+
+# 넣지 않은 까닭을 글로. result: shelf.look이나 put의 결과
+def not_indexed(path, result):
+    reason = INDEX_ERRORS.get(result["status"]) or f"파일을 열지 못했음 ({result['reason']})"
+    if result["status"] == "twin":
+        reason += f": {result['path']}"
+    return f"책장은 그대로임. {path}: {reason}", False
+
+
+@tool(response_format="content_and_artifact")
+def index_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'의 [번호]. '읽던 파일'을 넣을 때는 0"]) -> tuple[str, bool]:
+    """파일 하나를 책장에 넣어, 앞으로도 내용을 찾아 참고할 수 있게 한다. 선생님이 앞으로 참고하라거나 책장에 넣으라고 할 때만 쓴다. 읽거나 요약해 달라는 말에는 쓰지 않는다."""
+    if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
+        return WAIT_TEXT, False
+    reading = runtime.state.get("reading")
+    if number == 0 and reading:
+        if "document_id" in reading:
+            return not_indexed(reading["path"], {"status": "same"})
+        path = reading["path"]
+    else:
+        file, problem = pick_found(runtime, number, "넣")
+        if not file:
+            return problem, False
+        path = file["path"]
+
+    try:
+        plan = shelf.look(path)  # 답을 받은 뒤에도 다시 봄 (ask_then의 설명)
+        if plan["status"] != "ok":
+            return not_indexed(path, plan)
+
+        # 허락한 것의 표시: 할 일, 바꿀 문서 번호, 내용의 지문. 답에 붙어 온 표시와 지금 것이 다르면 넣지 않음
+        mark = f"{plan['action']} {plan['old'] and plan['old']['id']} {plan['hash']}"
+
+        def put(agreed):
+            result = shelf.put(plan) if agreed == mark else {"status": "changed"}
+            if result["status"] != "ok":
+                return not_indexed(path, result)
+            return f"책장에 넣었음: {plan['path']}. 이제부터 이 파일의 내용을 물으면 찾을 수 있음", True
+
+        show = f"{files.DEVICE_NAME}의 {plan['real']} ({INDEX_ACTIONS[plan['action']]}. 글은 홈서버의 책장 DB에 저장됨)"
+        return ask_then(put, "index_file", mark, show)
+    except OperationalError:  # DB 연결이 끊김. 저장하다 끊겨도 옛 내용은 그대로 (documents.save의 트랜잭션)
+        return f"책장 DB에 연결할 수 없어 지금은 넣지 못함. {path}: 파일은 있음", False
 
 
 @tool(response_format="content_and_artifact")
@@ -397,5 +465,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_more, forget, restore,
+ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_more, forget, restore, index_file,
        recall_activities, add_schedule, cancel_schedule, find_schedules]
