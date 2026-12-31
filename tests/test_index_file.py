@@ -101,8 +101,6 @@ def test_0번은_읽던_파일(talk, note, books):
     reading = {"next": 1, "total": 1, "stamp": None}
     shown, texts, changed = talk([[zero]], [True], reading={**pc(note), **reading})
     assert changed == [True] and len(books.docs) == 1
-    shown, texts, changed = talk([[zero]], reading={"document_id": 11, "path": "힙.pdf", **reading})
-    assert shown == [] and "이미 책장에 있고" in texts[0]
     assert "번호는 1부터" in talk([[zero]])[1][0]  # 읽던 파일이 없음
 
 
@@ -121,3 +119,34 @@ def test_DB가_끊기면_못_넣었다고_알려_줌(talk, books, monkeypatch, n
     shown, texts, changed = talk([[INDEX]], [True] * asked)
     assert len(shown) == asked and changed == [False] and books.docs == []
     assert "책장 DB에 연결할 수 없어" in texts[0]
+
+
+@pytest.mark.skipif(files.os.name != "nt", reason="정션은 윈도우에만 있음")
+def test_묻는_동안_다른_파일로_이어지면_넣지_않음(talk, note, books, tmp_path):
+    from _winapi import CreateJunction
+    other = tmp_path / "백업" / "Note.md"
+    other.write_bytes(note.read_bytes())  # 내용이 같아서 지문으로는 구별이 안 됨
+    door = tmp_path / "지금"
+    CreateJunction(str(note.parent), str(door))
+
+    def swap():
+        door.rmdir()
+        CreateJunction(str(other.parent), str(door))
+
+    shown, texts, changed = talk([[INDEX]], [swap], found_files=[pc(door / "Note.md")])
+    assert str(note) in shown[0] and books.docs == [] and changed == [False]
+
+
+# 책장에서 읽던 문서를 다시 넣어 달라고 함: 원본을 보고 바뀌었는지 말해야 함
+def test_0번이_책장_문서면_원본을_확인함(talk, note, books):
+    add(note)
+    zero = [[("index_file", {"number": 0})]]
+    reading = {"document_id": 0, "path": "운영체제/Note.md", "next": 1, "total": 1, "stamp": 1}
+    shown, texts, changed = talk(zero, reading=reading)
+    assert shown == [] and "이미 책장에 있고" in texts[0]
+    note.write_text("스레드", encoding="utf-8")
+    shown, texts, changed = talk(zero, [True], reading=reading)
+    assert "다시 넣기" in shown[0] and changed == [True] and books.docs[0]["chunks"] == [("", "스레드")]
+    books.docs[0]["device_id"] = "노트북"
+    shown, texts, changed = talk(zero, reading=reading)
+    assert shown == [] and "다른 기기" in texts[0]

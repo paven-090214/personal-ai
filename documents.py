@@ -58,6 +58,13 @@ def find_source(path, device_id, source_path):
     ).fetchone()
 
 
+# 번호로 문서 하나 (숨긴 것도). 없으면 None
+def find(document_id):
+    return DB.cursor(row_factory=dict_row).execute(
+        "SELECT id, path, device_id, source_path FROM documents WHERE id = %s", (document_id,)
+    ).fetchone()
+
+
 # 내용이 똑같은 문서 하나 (숨긴 것은 뺌). 없으면 None
 def find_same(file_hash):
     return DB.cursor(row_factory=dict_row).execute(

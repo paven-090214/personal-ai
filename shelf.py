@@ -22,6 +22,14 @@ def place_of(real):
             "device_id": files.DEVICE_ID, "source_path": str(real)}
 
 
+# 책장 문서의 원본 파일 위치. 다른 기기에 있거나 없는 문서면 None. 파일이 아직 있는지는 look이 봄
+def original_of(document_id):
+    doc = documents.find(document_id)
+    if doc is None or doc["device_id"] not in (None, files.DEVICE_ID):
+        return None
+    return doc["source_path"] or str(documents.library_dir() / doc["path"])  # library 문서는 source_path가 없음
+
+
 # 문서의 원본이 이 기기에서 정말 없어졌는지. 다른 기기, 뽑은 USB, 못 여는 폴더는 모르는 것이라 False
 def is_gone(doc):
     if doc["device_id"] != files.DEVICE_ID:
@@ -74,12 +82,10 @@ def look(path):
 # changed: look으로 본 뒤에 내용이 바뀜 / empty: 글자가 없음 / long: 조각이 너무 많음 (total)
 # missing, blocked, offline, failed: files.read와 같음
 def put(plan):
-    if plan["action"] == "restore":
-        documents.restore(plan["old"]["id"])
-        return {"status": "ok"}
     real = Path(plan["real"])
+    restoring = plan["action"] == "restore"
     try:
-        pieces = files.load(real)
+        pieces = [] if restoring else files.load(real)  # 되살릴 문서의 조각은 책장에 남아 있음
         now = files.hash_of(real)  # 글을 꺼낸 뒤에 잼: 꺼내는 도중에 바뀐 것도 알아챔
     except FileNotFoundError:
         return {"status": "missing"}
@@ -91,6 +97,9 @@ def put(plan):
         return {"status": "blocked"}
     if now != plan["hash"]:
         return {"status": "changed"}
+    if restoring:
+        documents.restore(plan["old"]["id"])
+        return {"status": "ok"}
     if not pieces:
         return {"status": "empty"}
     if len(pieces) > MAX_PIECES:  # 오래 걸리는 임베딩 전에 멈춤

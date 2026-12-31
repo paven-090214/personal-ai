@@ -18,6 +18,9 @@ class FakeShelf:
     def find_same(self, file_hash):
         return next((doc for doc in self.docs if doc["file_hash"] == file_hash and doc["deleted_at"] is None), None)
 
+    def find(self, document_id):
+        return next((doc for doc in self.docs if doc["id"] == document_id), None)
+
     def restore(self, document_id):
         self.docs[document_id]["deleted_at"] = None
 
@@ -32,7 +35,7 @@ class FakeShelf:
 @pytest.fixture
 def books(monkeypatch):
     fake = FakeShelf()
-    for name in ("find_source", "find_same", "restore", "save"):
+    for name in ("find", "find_source", "find_same", "restore", "save"):
         monkeypatch.setattr(documents, name, getattr(fake, name))
     monkeypatch.setattr(shelf, "embed_document", lambda text: [0.0])
     return fake
@@ -151,3 +154,12 @@ def test_막은_곳과_열쇠와_없는_파일은_넣지_않음(note, books, mon
     monkeypatch.setattr(files, "BLOCK", [])
     note.write_text("-----BEGIN " + "PRIVATE KEY-----", encoding="utf-8")  # 나눠 적음: 붙여 적으면 이 시험 파일도 열쇠 파일로 잡힘
     assert add(note) == "blocked" and books.docs == []
+
+
+def test_되살리기_전에도_파일이_바뀌었는지_봄(note, books):
+    add(note)
+    books.docs[0]["deleted_at"] = "어제"
+    plan = shelf.look(note)
+    note.write_text("스레드", encoding="utf-8")
+    assert plan["action"] == "restore" and shelf.put(plan) == {"status": "changed"}
+    assert books.docs[0]["deleted_at"] == "어제"

@@ -331,6 +331,7 @@ INDEX_ERRORS = {  # shelf.look과 put의 결과 중 넣지 않은 것 → 모델
     **READ_ERRORS,
     "same": "이미 책장에 있고 바뀐 것도 없음. 다시 넣을 필요가 없음",
     "twin": "내용이 똑같은 문서가 이미 책장에 있음",
+    "elsewhere": "원본 파일이 다른 기기에 있어서, 바뀌었는지 여기서는 알 수 없음",
     "changed": "허락받는 사이에 파일이 바뀜. 바뀐 파일을 넣을지 선생님에게 다시 묻기",
     "long": f"너무 긴 파일임. {shelf.MAX_PIECES}조각까지만 넣을 수 있음",
 }
@@ -351,22 +352,24 @@ def index_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'
         return WAIT_TEXT, False
     reading = runtime.state.get("reading")
     if number == 0 and reading:
-        if "document_id" in reading:
-            return not_indexed(reading["path"], {"status": "same"})
-        path = reading["path"]
+        file = reading
     else:
         file, problem = pick_found(runtime, number, "넣")
         if not file:
             return problem, False
-        path = file["path"]
+    path = file["path"]
 
     try:
+        if "document_id" in file:  # 책장에서 읽던 문서. path가 보일 이름이라 원본 위치로 바꿈
+            path = shelf.original_of(file["document_id"])
+            if path is None:
+                return not_indexed(file["path"], {"status": "elsewhere"})
         plan = shelf.look(path)  # 답을 받은 뒤에도 다시 봄 (ask_then의 설명)
         if plan["status"] != "ok":
             return not_indexed(path, plan)
 
-        # 허락한 것의 표시: 할 일, 바꿀 문서 번호, 내용의 지문. 답에 붙어 온 표시와 지금 것이 다르면 넣지 않음
-        mark = f"{plan['action']} {plan['old'] and plan['old']['id']} {plan['hash']}"
+        # 허락한 것의 표시: 할 일, 바꿀 문서 번호, 진짜 위치, 내용의 지문. 답에 붙어 온 표시와 지금 것이 다르면 넣지 않음
+        mark = f"{plan['action']} {plan['old'] and plan['old']['id']} {plan['real']} {plan['hash']}"
 
         def put(agreed):
             result = shelf.put(plan) if agreed == mark else {"status": "changed"}
