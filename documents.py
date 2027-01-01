@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 
 BASE = Path(__file__).resolve().parent  # 프로젝트 폴더
 DB = None  # ingest.py, chat.py, life.py가 init()으로 연결을 넣어 줌
+PAGE_DOCS = 20  # 책장 목록 한 쪽에 보여 줄 문서 수
 
 
 def init(db):
@@ -63,6 +64,39 @@ def find(document_id):
     return DB.cursor(row_factory=dict_row).execute(
         "SELECT id, path, device_id, source_path FROM documents WHERE id = %s", (document_id,)
     ).fetchone()
+
+
+# 책장 목록의 한 쪽 → {"total": 모두 몇 개, "docs": [문서, ...]}, 최근에 넣거나 다시 처리한 순. 실패하면 None
+# names: 찾을 이름들. 하나만 맞아도 나옴. 이름 하나는 낱말 목록이고, 그 낱말은 path에 모두 들어 있어야 함
+#        예: [["운영체제", "과제"], ["os"]] → (운영체제와 과제가 모두 있음) 또는 (os가 있음). 비어 있으면 모든 문서
+#        낱말은 files.simplify로 다듬은 것을 받음
+# page: 몇 쪽인지 (1부터) / hidden: True면 뺀 문서만 (아직 케이의 도구는 쓰지 않음)
+def list_page(names, page=1, hidden=False):
+    if DB is None:
+        return None
+    # 이름마다 조건 하나: 낱말 중 path에 없는 것(strpos가 0)이 하나도 없음. path도 files.simplify처럼 다듬어서 견줌
+    matches = [f"""NOT EXISTS (SELECT 1 FROM unnest(%(name{i})s::text[]) AS word
+                               WHERE strpos(replace(lower(normalize(path)), ' ', ''), word) = 0)"""
+               for i in range(len(names))]
+    where = f"deleted_at IS {'NOT NULL' if hidden else 'NULL'} AND ({' OR '.join(matches) or 'TRUE'})"
+    values = {f"name{i}": words for i, words in enumerate(names)}
+    values.update(limit=PAGE_DOCS, skip=(page - 1) * PAGE_DOCS)
+    try:
+        total = DB.execute(f"SELECT count(*) FROM documents WHERE {where}", values).fetchone()[0]
+        docs = DB.cursor(row_factory=dict_row).execute(
+            f"""
+            SELECT id, path, source, device_id, revision, updated_at
+            FROM documents
+            WHERE {where}
+            ORDER BY updated_at DESC, id DESC
+            LIMIT %(limit)s OFFSET %(skip)s
+            """,
+            values,
+        ).fetchall()
+    except psycopg.OperationalError:
+        print("  [문서 DB 연결 끊김] SSH 터널을 확인하세요.")
+        return None
+    return {"total": total, "docs": docs}
 
 
 # 내용이 똑같은 문서 하나 (숨긴 것은 뺌). 없으면 None

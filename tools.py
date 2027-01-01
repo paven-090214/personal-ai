@@ -8,6 +8,7 @@ from psycopg import OperationalError
 
 import activity
 import docs_search
+import documents
 import files
 import memory
 import shelf
@@ -48,6 +49,40 @@ def search_documents(runtime: ToolRuntime, query: Annotated[str, "찾을 내용�
     results, db_ok = docs_search.search_docs(query, embed_query(query))
     widened = docs_search.widen(results)
     return with_state(runtime, docs_search.docs_text(widened, db_ok), **place_changes(docs_search.next_places(widened)))
+
+
+# 책장 문서 하나를 목록의 한 줄로. 날짜는 넣거나 마지막으로 다시 처리한 날 (DB는 세계 표준시라 한국 시간으로 바꿈)
+def describe_document(doc):
+    if doc["source"] == "library":
+        source = "library 폴더"
+    else:
+        device = files.DEVICE_NAME if doc["device_id"] == files.DEVICE_ID else doc["device_id"]
+        source = f"{device}에서 넣음"
+    return f"문서 {doc['id']}: {doc['path']} ({source}, {doc['updated_at'].astimezone(timeutil.KST):%Y-%m-%d})"
+
+
+@tool
+def list_documents(
+    query: Annotated[str, "문서 이름에 들어 있을 말. 이름이 한글인지 영어인지 모르므로 같은 뜻의 말을 쉼표로 한 번에 적는다. 예: 운영체제, OS, operating. 책장 전체를 물으면 빈 문자열"] = "",
+    page: Annotated[int, "몇 쪽을 볼지. 처음에는 1"] = 1,
+) -> str:
+    """책장에 어떤 문서가 있는지 이름 목록을 본다. 내용은 안 나온다. 문서의 내용을 물으면 search_documents를 쓴다."""
+    if page < 1:
+        return "오류: 쪽은 1부터임"
+    names = [[files.simplify(word) for word in name.split()] for name in query.split(",") if name.strip()]
+    result = documents.list_page(names, page)
+    if result is None:
+        return "책장 DB에 연결할 수 없어 지금은 목록을 못 봄. 책장에 무엇이 있는지 없는지 모름"
+    total = result["total"]
+    named = f"'{query}' 이름의 " if names else ""
+    if not total:
+        hint = ". 이름만 찾아봤음. 다른 이름일 수 있으니 query를 비우고 전체 목록을 볼 수 있음" if named else ""
+        return f"책장에 {named}문서가 없음{hint}"
+    pages = (total - 1) // documents.PAGE_DOCS + 1  # 20개까지 1쪽, 21개부터 2쪽
+    if page > pages:
+        return f"오류: {pages}쪽까지만 있음"
+    more = f". {pages}쪽 중 {page}쪽만 보여 줌. 다른 쪽은 page로 볼 수 있음" if pages > 1 else ""
+    return f"책장에 {named}문서가 모두 {total}개 있음{more}\n" + "\n".join(map(describe_document, result["docs"]))
 
 
 @tool
@@ -468,5 +503,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_documents, search_code, find_files, read_file, read_more, forget, restore, index_file,
+ALL = [get_time, calculate, remember, search_documents, list_documents, search_code, find_files, read_file, read_more, forget, restore, index_file,
        recall_activities, add_schedule, cancel_schedule, find_schedules]
