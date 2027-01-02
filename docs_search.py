@@ -162,7 +162,7 @@ def merge_places(first, second):
 
 
 # 책장 문서를 start번 조각부터 읽음 → files.read와 같은 모양 {"status": 결과, ...}. start가 None이면 끝까지 읽은 문서
-# stamp: 찾았을 때의 판 번호(revision). 지금과 다르면 조각 번호가 밀렸을 수 있어 처음부터 읽음
+# stamp: 찾았을 때의 판 번호(revision). 지금과 다르면 조각 번호가 밀렸을 수 있어 처음부터 읽음. None이면 처음 읽는 문서라 견주지 않음
 # ok: 읽음 / end: 더 읽을 것이 없음 / missing: 책장에서 빠짐 / offline: DB에 연결 안 됨
 def read(document_id, start, stamp):
     rows = documents.load(document_id)
@@ -171,7 +171,7 @@ def read(document_id, start, stamp):
     if not rows:
         return {"status": "missing"}
     now = rows[0]["revision"]
-    changed = now != stamp
+    changed = stamp is not None and now != stamp
     if changed:
         start = 0
     if start is None or start >= len(rows):

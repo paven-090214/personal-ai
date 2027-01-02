@@ -62,7 +62,7 @@ def find_source(path, device_id, source_path):
 # 번호로 문서 하나 (숨긴 것도). 없으면 None
 def find(document_id):
     return DB.cursor(row_factory=dict_row).execute(
-        "SELECT id, path, device_id, source_path FROM documents WHERE id = %s", (document_id,)
+        "SELECT id, path, device_id, source_path, deleted_at FROM documents WHERE id = %s", (document_id,)
     ).fetchone()
 
 

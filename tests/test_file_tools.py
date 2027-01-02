@@ -19,6 +19,12 @@ READING = {**OLD, "next": 4, "total": 20, "stamp": [1, 10]}  # OLD를 4번째 �
 NOT_FOUND = {"files": [], "total": 0, "waiting": [], "refreshing": [], "failed": [], "missed": 0}
 
 
+# 책장은 비어 있는 것으로 봄. autouse: 이 파일의 모든 시험에 저절로 적용
+@pytest.fixture(autouse=True)
+def empty_shelf(monkeypatch):
+    monkeypatch.setattr(tools.documents, "find", lambda document_id: None)
+
+
 # 가짜 모델: 생각하지 않고, 적어 둔 대답을 차례대로 내놓음
 class FakeModel(GenericFakeChatModel):
     def bind_tools(self, tools, **kwargs):
@@ -294,9 +300,71 @@ def test_책장_문서를_못_읽으면_까닭을_알림(monkeypatch, rows, foll
     assert shown in chat.files_text(state) and bool(shown) == bool(state["reading"])
 
 
-def test_찾아보지_않은_책장_문서는_읽지_않음(shelf):
-    state = run([[("read_more", {"document_id": 1})]], seen_docs=[SHELF], found_files=[OLD])
-    assert "읽을 수 있는 문서 번호: 11" in state["messages"][2].text
+# 목록에서 고른 문서: 내용을 본 적이 없어도 처음부터 읽고, "바뀌어서"라고 하지 않음. 그다음에는 이어 읽음
+def test_본_적_없는_책장_문서는_처음부터_읽음(shelf, monkeypatch):
+    monkeypatch.setattr(tools.documents, "find", lambda document_id: {"id": document_id, "path": "봇.md"})
+    state = run([[("read_more", {"document_id": 29})], [("read_more", {})]], seen_docs=[SHELF])
+    text = state["messages"][2].text
+    assert text.startswith("봇.md\n(전체 5조각 중 1~2번째") and "바뀌어서" not in text
+    assert "5조각 중 3~" in state["messages"][4].text and state["reading"]["document_id"] == 29
+
+
+# read_file에 책장 번호를 넣으면 그 문서를 콕 집어 알려 줌. 책장에도 없거나 뺀 문서면 원래 오류
+@pytest.mark.parametrize("found, document, told", [
+    ([], {"path": "봇.md", "deleted_at": None}, "document_id=29"),
+    ([OLD], {"path": "봇.md", "deleted_at": None}, "document_id=29"),
+    ([OLD], {"path": "봇.md", "deleted_at": "어제"}, "번호는 1부터 1까지"),
+    ([], None, "목록이 비어 있음"),
+])
+def test_파일_읽기에_책장_번호를_넣으면_알려_줌(monkeypatch, found, document, told):
+    monkeypatch.setattr(tools.documents, "find", lambda document_id: document)
+    state = run([[("read_file", {"number": 29})]], found_files=found)
+    assert told in state["messages"][2].text
+
+
+# 책장에 없는 번호와, DB가 끊겨서 모르는 것을 나눠 알림
+def test_없는_번호와_모르는_번호를_나눠_알림(monkeypatch):
+    def broken(document_id):
+        raise tools.OperationalError
+    for find, told in ((lambda document_id: None, "99번 문서는 없음"), (broken, "연결할 수 없어")):
+        monkeypatch.setattr(tools.documents, "find", find)
+        state = run([[("read_more", {"document_id": 99})]], reading=READING)
+        assert told in state["messages"][2].text and state["reading"] == READING
+
+
+# 책장에서 뺀 문서: find는 숨긴 것도 찾지만, load가 글을 주지 않음
+def test_책장에서_뺀_문서는_번호를_알아도_못_읽음(monkeypatch):
+    monkeypatch.setattr(tools.documents, "find", lambda document_id: {"id": document_id, "path": "뺀것.md"})
+    monkeypatch.setattr(tools.documents, "load", lambda document_id: [])
+    state = run([[("read_more", {"document_id": 28})]])
+    assert state["messages"][2].text == "뺀것.md: 책장에서 빠진 문서라 읽을 수 없음"
+
+
+def test_두_문서를_번갈아_읽어도_자리를_지킴(shelf, monkeypatch):
+    monkeypatch.setattr(tools.documents, "find", lambda document_id: {"id": document_id, "path": f"{document_id}.md"})
+    state = run([[("read_more", {"document_id": 29})], [("read_more", {"document_id": 30})]])
+    state = run([[("read_more", {"document_id": 29})]], reading=state["reading"], seen_docs=state["seen_docs"])
+    assert "5조각 중 3~" in state["messages"][2].text
+
+
+# 저절로 찾은 자리가 가운데여도, 읽던 중이어도, 끝까지 읽었어도(None), 처음부터 읽어 달라고 하면 처음부터
+@pytest.mark.parametrize("number, before", [
+    (11, {"new_docs": [{**SHELF, "next": 4}]}),
+    (0, {"reading": {"document_id": 11, "path": "힙.pdf", "next": 3, "total": 5, "stamp": 2}}),
+    (11, {"reading": {"document_id": 11, "path": "힙.pdf", "next": None, "total": 5, "stamp": 2}}),
+])
+def test_처음부터_읽어_달라면_본_곳이_있어도_처음부터(shelf, number, before):
+    state = run([[("read_more", {"document_id": number, "from_start": True})]], **before)
+    assert "5조각 중 1~2번째" in state["messages"][2].text
+
+
+# 어느 쪽을 먼저 불러도 미룸. 다시 부르면 읽음
+@pytest.mark.parametrize("calls, at", [([("list_documents", {}), READ_SHELF], 3), ([READ_SHELF, ("list_documents", {})], 2)])
+def test_목록과_함께_부른_읽기는_미룸(shelf, monkeypatch, calls, at):
+    monkeypatch.setattr(tools.documents, "list_page", lambda *args: None)
+    state = run([calls, [READ_SHELF]], seen_docs=[SHELF])
+    assert state["messages"][at].text == tools.WAIT_TEXT
+    assert "5조각 중 2~3번째" in state["messages"][5].text
 
 
 def test_책장_문서와_파일을_함께_읽지_않음(shelf, reads):

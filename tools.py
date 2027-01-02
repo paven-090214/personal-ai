@@ -104,10 +104,12 @@ WAIT_TEXT = "오류: 함께 부른 다른 도구의 결과를 먼저 보고 다�
 # 모델의 한 대답에 든 도구들(calls) 중 call_id를 다음으로 미뤄야 하는지
 # 함께 부른 도구는 서로의 결과를 못 봄. 그래서 파일 도구는 첫 번째만 하고, read_file끼리나 index_file끼리만 함께 됨 (같은 목록의 번호를 써서)
 # read_more는 앞에 search_documents가 있어도 미룸: 새로 찾은 자리를 못 보고 옛 자리부터 읽게 되어서
+# list_documents는 read_more의 뒤에 있어도 미룸: 어느 쪽이 먼저든, 목록을 못 보고 고른 번호라서
 def must_wait(calls, call_id):
     ids = [call["id"] for call in calls]
     names = [call["name"] for call in calls[:ids.index(call_id) + 1]]  # 이 도구까지 부른 이름들. 마지막이 이 도구
-    if names[-1] == "read_more" and "search_documents" in names:
+    listing = any(call["name"] == "list_documents" for call in calls)
+    if names[-1] == "read_more" and ("search_documents" in names or listing):
         return True
     names = [name for name in names if name in FILE_TOOLS]
     return len(names) > 1 and set(names) not in ({"read_file"}, {"index_file"})
@@ -309,36 +311,58 @@ def pick_found(runtime, number, verb):
     return found[number - 1], ""
 
 
+# read_file에 책장 문서의 번호를 넣었을 때 줄 글. 그 번호의 책장 문서가 없으면 빈 글
+# 문서 이름까지 콕 집어 줌: "책장 번호였으면 read_more로"라고만 하면 케이가 포기하고 못 읽었다고 함 (진짜 모델: 3/10, 이름을 적으면 16/16)
+def shelf_hint(number):
+    try:
+        document = documents.find(number)
+    except OperationalError:
+        return ""
+    if document is None or document["deleted_at"]:
+        return ""
+    return (f"아직 읽지 않았음. '찾아 둔 파일'에 {number}번은 없고, {number}번은 책장 문서 {document['path']}의 번호임. "
+            f"이 문서를 말한 것이면 되묻지 말고 바로 read_more에 document_id={number}를 넣어 읽기. PC 파일을 말한 것이면 find_files로 다시 찾기")
+
+
 @tool
 def read_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'의 [번호]. 예: 2"]) -> str:
-    """find_files로 찾아 둔 파일 하나를 처음부터 읽는다. 길면 앞부분만 준다."""
+    """find_files로 찾아 둔 파일 하나를 처음부터 읽는다. 길면 앞부분만 준다. 책장 문서는 read_more로 읽는다."""
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
     file, problem = pick_found(runtime, number, "읽")
-    return read_part(runtime, file, 0) if file else problem
+    if file:
+        return read_part(runtime, file, 0)
+    listed = 1 <= number <= len(runtime.state.get("found_files") or [])  # 목록에 있는 번호면 PC 파일을 말한 것
+    return (not listed and shelf_hint(number)) or problem
 
 
 @tool
 def read_more(
     runtime: ToolRuntime,
-    document_id: Annotated[int, "'내용을 찾아본 책장 문서'를 읽을 때 그 문서 번호. 예: 11. 읽던 파일을 그대로 이어 읽으면 0"] = 0,
+    document_id: Annotated[int, "책장 문서를 읽을 때 그 문서 번호. 예: 11. 읽던 파일을 그대로 이어 읽으면 0"] = 0,
+    from_start: Annotated[bool, "문서를 처음부터 읽을 때 True. 본 곳의 뒤를 이어 읽을 때는 False"] = False,
 ) -> str:
-    """읽던 파일이나, 내용을 찾아본 책장 문서를 본 곳의 다음 부분부터 이어서 읽는다."""
+    """읽던 파일이나 책장 문서를 읽는다. 목록에서 고른 책장 문서도 문서 번호로 읽는다. 본 적이 있으면 그 다음 부분부터, 없으면 처음부터 읽는다."""
     if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
         return WAIT_TEXT
     reading = runtime.state.get("reading")
     # 읽던 문서의 번호를 줘도 읽던 자리부터: 말할 때마다 저절로 도는 검색이 seen_docs의 자리를 바꿀 수 있어서
     if reading and document_id in (0, reading.get("document_id")):
-        return read_part(runtime, reading, reading["next"])
+        return read_part(runtime, reading, 0 if from_start else reading["next"])
     # 앞 질문에서 본 자리가 먼저: "이어서"는 앞에서 보던 곳을 말하므로
     seen = runtime.state.get("seen_docs") or []
     places = docs_search.merge_places(seen, runtime.state.get("new_docs") or [])
     for place in places:
         if place["document_id"] == document_id:
-            return read_part(runtime, {**place, "stamp": place["revision"]}, place["next"])
-    if document_id:
-        numbers = ", ".join(str(place["document_id"]) for place in places) or "없음"
-        return f"오류: 찾아본 책장 문서 중에 {document_id}번은 없음. 읽을 수 있는 문서 번호: {numbers}"
+            return read_part(runtime, {**place, "stamp": place["revision"]}, 0 if from_start else place["next"])
+    if document_id:  # 목록에서 본 문서처럼 아직 내용을 안 본 것. 번호가 맞는지는 DB에 물음
+        try:
+            document = documents.find(document_id)
+        except OperationalError:
+            return f"문서 {document_id}: {SHELF_ERRORS['offline']}"
+        if document is None:
+            return f"오류: 책장에 {document_id}번 문서는 없음. 번호를 모르면 list_documents로 확인하기"
+        return read_part(runtime, {"document_id": document_id, "path": document["path"]}, 0)
     if not places:
         return "읽던 파일이 없음 (마지막에 못 읽었거나, 케이를 껐다 켬). 다른 도구를 부르지 말고, 어느 파일을 읽을지 묻기"
     before = " / ".join(map(docs_search.describe_place, seen)) or "없음"
