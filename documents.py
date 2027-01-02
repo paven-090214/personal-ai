@@ -152,6 +152,15 @@ def hide(document_ids):
     )
 
 
+# 기기에서 넣은 문서 하나를 책장에서 뺌 (숨김) → 정말 뺐으면 True
+# 조각과 임베딩은 남김. library 문서와 이미 뺀 문서는 WHERE에서 걸러져 바뀌는 줄이 0개
+def remove(document_id):
+    changed = DB.execute(
+        "UPDATE documents SET deleted_at = now() WHERE id = %s AND source = 'device' AND deleted_at IS NULL",
+        (document_id,),
+    ).rowcount
+    return changed == 1
+
 # 책장의 지문을 만드는 SQL. 보이고 조각이 있는 문서의 "번호:판"을 이어 붙여 md5로 줄임 (예: "1:2,3:1,10:4" → 32글자)
 # 문서를 추가, 수정, 숨김, 복원하면 달라짐. 규칙이 어긋나지 않게 search와 all_chunks가 이것을 같이 씀
 FINGERPRINT = """

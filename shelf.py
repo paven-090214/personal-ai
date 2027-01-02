@@ -30,20 +30,21 @@ def original_of(document_id):
     return doc["source_path"] or str(documents.library_dir() / doc["path"])  # library 문서는 source_path가 없음
 
 
-# 문서의 원본이 이 기기에서 정말 없어졌는지. 다른 기기, 뽑은 USB, 못 여는 폴더는 모르는 것이라 False
-def is_gone(doc):
+# 기기에서 넣은 문서의 원본 파일이 지금 어떤지
+# here: 그 자리에 있음 / gone: 정말 없어짐 / elsewhere: 다른 기기에 있어 모름 / unknown: 뽑은 USB나 못 여는 폴더라 모름
+def original_state(doc):
     if doc["device_id"] != files.DEVICE_ID:
-        return False
+        return "elsewhere"
     source = Path(doc["source_path"])
     if source.anchor.upper() not in files.drives():
-        return False
+        return "unknown"
     try:
         source.lstat()
     except FileNotFoundError:
-        return True
+        return "gone"
     except OSError:
-        pass
-    return False
+        return "unknown"
+    return "here"
 
 
 # 파일을 넣으면 무슨 일이 생기는지 보기만 함. 아무것도 바꾸지 않음 → {"status": 결과, ...}
@@ -69,7 +70,7 @@ def look(path):
         return {"status": "same", "path": old["path"]} if fresh else {**plan, "action": "update"}
 
     twin = documents.find_same(file_hash)
-    if twin and old is None and place["device_id"] and is_gone(twin):
+    if twin and old is None and place["device_id"] and original_state(twin) == "gone":
         return {**plan, "action": "move", "old": twin}
     if twin:
         return {"status": "twin", "path": twin["path"]}

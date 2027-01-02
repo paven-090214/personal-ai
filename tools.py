@@ -50,14 +50,17 @@ def search_documents(runtime: ToolRuntime, query: Annotated[str, "찾을 내용�
     widened = docs_search.widen(results)
     return with_state(runtime, docs_search.docs_text(widened, db_ok), **place_changes(docs_search.next_places(widened)))
 
+# 기기 번호를 보여 줄 이름으로. 다른 기기는 아직 이름을 몰라서 번호 그대로
+def device_name(device_id):
+    return files.DEVICE_NAME if device_id == files.DEVICE_ID else device_id
+
 
 # 책장 문서 하나를 목록의 한 줄로. 날짜는 넣거나 마지막으로 다시 처리한 날 (DB는 세계 표준시라 한국 시간으로 바꿈)
 def describe_document(doc):
     if doc["source"] == "library":
         source = "library 폴더"
     else:
-        device = files.DEVICE_NAME if doc["device_id"] == files.DEVICE_ID else doc["device_id"]
-        source = f"{device}에서 넣음"
+        source = f"{device_name(doc['device_id'])}에서 넣음"
     return f"문서 {doc['id']}: {doc['path']} ({source}, {doc['updated_at'].astimezone(timeutil.KST):%Y-%m-%d})"
 
 
@@ -92,8 +95,10 @@ def search_code(keyword: Annotated[str, "찾을 단어. 예: MCP"]) -> str:
 
 
 # 결과 글을 모델에게 주면서 대화 상태(chat.py의 KeiState)도 고침
-def with_state(runtime, text, **changes):
-    return Command(update={"messages": [ToolMessage(text, tool_call_id=runtime.tool_call_id)], **changes})
+# artifact: DB를 바꾸는 도구면 정말 바뀌었는지 (True, False). 모델은 못 보고 chat.py가 씀
+def with_state(runtime, text, artifact=None, **changes):
+    message = ToolMessage(text, tool_call_id=runtime.tool_call_id, artifact=artifact)
+    return Command(update={"messages": [message], **changes})
 
 
 READ_TOOLS = ("read_file", "read_more")  # 글을 읽는 도구. 허락 창(chat.py의 needs_permission)도 이것을 봄
@@ -103,13 +108,13 @@ WAIT_TEXT = "오류: 함께 부른 다른 도구의 결과를 먼저 보고 다�
 
 # 모델의 한 대답에 든 도구들(calls) 중 call_id를 다음으로 미뤄야 하는지
 # 함께 부른 도구는 서로의 결과를 못 봄. 그래서 파일 도구는 첫 번째만 하고, read_file끼리나 index_file끼리만 함께 됨 (같은 목록의 번호를 써서)
-# read_more는 앞에 search_documents가 있어도 미룸: 새로 찾은 자리를 못 보고 옛 자리부터 읽게 되어서
-# list_documents는 read_more의 뒤에 있어도 미룸: 어느 쪽이 먼저든, 목록을 못 보고 고른 번호라서
+# 책장 문서 번호를 쓰는 도구는 앞에 search_documents가 있어도 미룸: 새로 찾은 문서와 자리를 못 보고 부른 것이라서
+# list_documents는 뒤에 있어도 미룸: 어느 쪽이 먼저든, 목록을 못 보고 고른 번호라서
 def must_wait(calls, call_id):
     ids = [call["id"] for call in calls]
     names = [call["name"] for call in calls[:ids.index(call_id) + 1]]  # 이 도구까지 부른 이름들. 마지막이 이 도구
     listing = any(call["name"] == "list_documents" for call in calls)
-    if names[-1] == "read_more" and ("search_documents" in names or listing):
+    if names[-1] in ("read_more", "remove_document") and ("search_documents" in names or listing):
         return True
     names = [name for name in names if name in FILE_TOOLS]
     return len(names) > 1 and set(names) not in ({"read_file"}, {"index_file"})
@@ -441,6 +446,43 @@ def index_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'
     except OperationalError:  # DB 연결이 끊김. 저장하다 끊겨도 옛 내용은 그대로 (documents.save의 트랜잭션)
         return f"책장 DB에 연결할 수 없어 지금은 넣지 못함. {path}: 파일은 있음", False
 
+ORIGINALS = {  # shelf.original_state의 결과 → 뺀 뒤에 되살릴 수 있는지. 허락 창과 도구 결과에 적음
+    "here": "원본 파일은 그 자리에 있어서, 다시 넣으면 되살아남",
+    "gone": "주의: 원본 파일이 없어져서 다시 넣을 수 없음. 빼면 지금은 되살릴 방법이 없음",
+    "elsewhere": "원본 파일이 다른 기기에 있어서, 아직 있는지는 모름",
+    "unknown": "원본 파일이 아직 있는지 확인하지 못함. 드라이브가 빠졌거나 열 수 없는 폴더임",
+}
+
+
+@tool
+def remove_document(runtime: ToolRuntime, document_id: Annotated[int, "뺄 책장 문서의 번호. 예: 11"]) -> str:
+    """책장에서 문서 하나를 빼서, 앞으로 찾거나 참고하지 않게 한다. 원본 파일은 지우지 않는다. 번호를 모르면 먼저 list_documents로 찾는다."""
+    if must_wait(runtime.state["messages"][-1].tool_calls, runtime.tool_call_id):
+        return with_state(runtime, WAIT_TEXT, False)
+    try:
+        doc = documents.find(document_id)  # 답을 받은 뒤에도 다시 봄 (ask_then의 설명)
+        if doc is None:
+            return with_state(runtime, f"오류: 책장에 {document_id}번 문서는 없음. 번호를 모르면 list_documents로 확인하기", False)
+        path = doc["path"]
+        if doc["deleted_at"]:
+            return with_state(runtime, f"{path}: 이미 책장에서 빠져 있음", False)
+        if doc["device_id"] is None:  # 여기서 숨겨도 파일이 폴더에 있으면 다음 ingest가 되살림
+            return with_state(runtime, f"책장은 그대로임. {path}: library 폴더의 문서라 이 도구로는 못 뺌. "
+                                       "선생님이 말한 문서가 이것이 아니면 번호를 잘못 고른 것이니, list_documents로 맞는 번호를 찾아 다시 부르기. "
+                                       "이것이 맞으면 선생님이 library 폴더에서 파일을 다른 곳으로 옮기고 ingest를 돌려야 빠진다고 알려 주기", False)
+        original = ORIGINALS[shelf.original_state(doc)]
+
+        def remove(number):
+            if not documents.remove(number):
+                return f"{path}: 이미 책장에서 빠져 있음", False
+            return f"책장에서 뺐음: {path}. 이제 찾거나 읽을 수 없음. {original}. 되살릴 수 있는지도 이대로 선생님에게 알리기", True
+
+        show = f"책장에서 빼기: {path} (원본: {device_name(doc['device_id'])}의 {doc['source_path']}. {original})"
+        text, changed = ask_then(remove, "remove_document", document_id, show)
+    except OperationalError:
+        return with_state(runtime, f"책장 DB에 연결할 수 없어 지금은 문서 {document_id}번을 빼지 못함", False)
+    return with_state(runtime, text, changed, removed_docs=[document_id] if changed else [])
+
 
 @tool(response_format="content_and_artifact")
 def forget(fact: Annotated[str, "지울 기억의 내용. 예: 선생님의 홈서버 사양"]) -> tuple[str, bool]:
@@ -527,5 +569,5 @@ def find_schedules(
 
 
 # 모델에게 줄 도구 목록 (예전 TOOLS와 같은 순서)
-ALL = [get_time, calculate, remember, search_documents, list_documents, search_code, find_files, read_file, read_more, forget, restore, index_file,
+ALL = [get_time, calculate, remember, search_documents, list_documents, search_code, find_files, read_file, read_more, forget, restore, index_file, remove_document,
        recall_activities, add_schedule, cancel_schedule, find_schedules]

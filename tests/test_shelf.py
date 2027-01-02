@@ -23,6 +23,13 @@ class FakeShelf:
 
     def restore(self, document_id):
         self.docs[document_id]["deleted_at"] = None
+        
+    def remove(self, document_id):
+        doc = self.find(document_id)
+        if doc is None or doc["device_id"] is None or doc["deleted_at"]:
+            return False
+        doc["deleted_at"] = "방금"
+        return True
 
     def save(self, path, title, file_hash, index_version, chunks, vectors, old, device_id, source_path):
         doc = old or {"id": len(self.docs)}
@@ -35,7 +42,7 @@ class FakeShelf:
 @pytest.fixture
 def books(monkeypatch):
     fake = FakeShelf()
-    for name in ("find", "find_source", "find_same", "restore", "save"):
+    for name in ("find", "find_source", "find_same", "restore", "remove", "save"):
         monkeypatch.setattr(documents, name, getattr(fake, name))
     monkeypatch.setattr(shelf, "embed_document", lambda text: [0.0])
     return fake
@@ -78,6 +85,24 @@ def test_고친_파일은_같은_문서를_다시_처리(note, books):
     note.write_text("스레드", encoding="utf-8")
     assert add(note) == ("update", "ok")
     assert [doc["chunks"] for doc in books.docs] == [[("", "스레드")]]
+
+# 못 보는 것(다른 기기, 뽑은 USB, 못 여는 폴더)을 없어졌다고 하지 않음
+def test_원본이_없어진_것과_모르는_것을_나눔(note, books, monkeypatch):
+    def locked(path):
+        raise PermissionError
+
+    add(note)
+    doc = books.docs[0]
+    assert shelf.original_state(doc) == "here"
+    assert shelf.original_state({**doc, "device_id": "노트북"}) == "elsewhere"
+    with monkeypatch.context() as patch:
+        patch.setattr(files, "drives", lambda: [])
+        assert shelf.original_state(doc) == "unknown"
+    with monkeypatch.context() as patch:
+        patch.setattr(shelf.Path, "lstat", locked)
+        assert shelf.original_state(doc) == "unknown"
+    note.unlink()
+    assert shelf.original_state(doc) == "gone"
 
 
 def test_뺀_문서는_그대로면_되살리고_바뀌었으면_다시_처리(note, books):
