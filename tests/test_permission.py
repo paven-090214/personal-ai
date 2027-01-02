@@ -7,6 +7,7 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 import chat
+import documents
 import files
 import memory
 import schedule
@@ -260,3 +261,46 @@ def test_대답을_못_해도_도구가_한_일은_기록에_남음(talk, rounds
 def test_읽기만_하고_대답을_못_하면_기록이_없음(talk):
     reply, asked, done, messages = talk([[READ]], last=CUT)
     assert reply is None and messages == []
+
+
+# 검색으로 찾은 조각 하나. source가 None이면 출처를 모르는 조각
+def chunk(source, number=11):
+    return 1.0, {"document_id": number, "revision": 1, "chunk_index": 0, "path": "글.md", "location": "", "content": "글",
+                 **({"source": source} if source else {})}
+
+
+SEARCH = ("search_documents", {"query": "글"})
+FOUND = [([chunk("device")], True), ([chunk("library"), chunk("device", 12)], True), ([chunk(None)], True),
+         ([chunk("library")], False), ([chunk(None, None)], False), ([], False)]  # 번호가 None이면 README
+
+
+@pytest.mark.parametrize("found, asks", FOUND)
+def test_저절로_찾은_PC_문서가_있으면_저장을_물음(talk, monkeypatch, found, asks):
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: (found, True))
+    assert talk([[REMEMBER, ADD]], [False, False])[1] == (["remember", "add_schedule"] if asks else [])
+
+
+# 저절로 찾은 것은 없고, 케이가 도구로 찾음. 뒤에 library만 다시 찾아도 이미 본 글은 남아 있음
+@pytest.mark.parametrize("found, asks", FOUND)
+def test_도구로_찾은_PC_문서가_있으면_저장을_물음(talk, monkeypatch, found, asks):
+    results = iter([[], found, [chunk("library")]])
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: (next(results), True))
+    monkeypatch.setattr(chat.tools, "embed_query", lambda text: [0.0])
+    assert talk([[SEARCH], [SEARCH], [REMEMBER]], [False])[1] == (["remember"] if asks else [])
+
+
+def test_PC_문서를_빼도_이미_본_글이라_저장을_물음(talk, monkeypatch):
+    doc = {"id": 11, "path": "글.md", "device_id": "다른 기기", "source_path": "C:/글.md", "deleted_at": None}
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([chunk("device")], True))
+    monkeypatch.setattr(documents, "find", lambda number: doc)
+    monkeypatch.setattr(documents, "remove", lambda number: True)
+    asked, done = talk([[("remove_document", {"document_id": 11})], [REMEMBER]], [True, False])[1:3]
+    assert asked == ["remove_document", "remember"] and done == []
+
+
+def test_왜_묻는지_보여_줌(monkeypatch, capsys, talk):
+    monkeypatch.setattr("builtins.input", lambda prompt: "n")
+    talk([[READ], [REMEMBER]], ask=chat.ask_in_terminal)
+    assert f"[까닭] {chat.ASK_REASON}" in capsys.readouterr().out
+    talk([[FORGET]], ask=chat.ask_in_terminal)
+    assert "[까닭]" not in capsys.readouterr().out  # 늘 묻는 도구

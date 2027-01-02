@@ -186,6 +186,12 @@ def read(document_id, start, stamp):
     return {"status": "ok", "parts": parts, "next": following, "total": len(rows), "stamp": now, "changed": changed}
 
 
+# 찾은 조각에 기기에서 넣은 문서(PC 문서)가 있는지. README와 library 문서만 아니면 모두 있다고 봄
+# 출처를 모르는 조각도 있다고 봄: 새 출처를 더하고 여기를 잊어도, 안 묻는 쪽이 아니라 묻는 쪽으로 틀리게
+def has_device(results):
+    return any(chunk["document_id"] is not None and chunk.get("source") != "library" for score, chunk in results)
+
+
 # 검색 결과를 프롬프트(나중엔 도구 결과)에 넣을 글로
 def docs_text(results, db_ok):
     parts = [documents.chunk_text(chunk) for score, chunk in results]

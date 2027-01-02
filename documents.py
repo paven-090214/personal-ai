@@ -189,7 +189,7 @@ def search(query_vector, k=3):
         rows = DB.cursor(row_factory=dict_row).execute(
             f"""
             SELECT 1 - (c.embedding <=> %(q)s::vector) AS score,
-                   d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content,
+                   d.id AS document_id, d.revision, c.chunk_index, d.path, d.source, c.location, c.content,
                    {FINGERPRINT} AS fingerprint
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id
@@ -212,7 +212,7 @@ def all_chunks():
     try:
         rows = DB.cursor(row_factory=dict_row).execute(
             f"""
-            SELECT d.id AS document_id, d.revision, c.chunk_index, d.path, c.location, c.content,
+            SELECT d.id AS document_id, d.revision, c.chunk_index, d.path, d.source, c.location, c.content,
                    {FINGERPRINT} AS fingerprint
             FROM doc_chunks c
             JOIN documents d ON d.id = c.document_id

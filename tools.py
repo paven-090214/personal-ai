@@ -48,7 +48,8 @@ def search_documents(runtime: ToolRuntime, query: Annotated[str, "찾을 내용�
     """선생님의 문서(로드맵, 기획서 같은 책장 자료)에서 뜻이 비슷한 부분을 찾는다. '선생님의 프로젝트 자료'에 이미 답이 있으면 쓰지 않는다. 답이 없을 때만 질문과 다른 말로 바꿔서 쓴다."""
     results, db_ok = docs_search.search_docs(query, embed_query(query))
     widened = docs_search.widen(results)
-    return with_state(runtime, docs_search.docs_text(widened, db_ok), **place_changes(docs_search.next_places(widened)))
+    return with_state(runtime, docs_search.docs_text(widened, db_ok), device_seen=docs_search.has_device(widened),
+                      **place_changes(docs_search.next_places(widened)))
 
 # 기기 번호를 보여 줄 이름으로. 다른 기기는 아직 이름을 몰라서 번호 그대로
 def device_name(device_id):

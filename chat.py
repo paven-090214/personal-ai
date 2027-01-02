@@ -1,7 +1,7 @@
 import hashlib
 import json
 import os
-from operator import add
+from operator import add, or_
 from pathlib import Path
 from typing import Annotated, NotRequired
 from uuid import uuid4
@@ -207,6 +207,7 @@ class KeiState(AgentState):
     query_vector: NotRequired[list[float]]  # 이번 질문의 벡터
     docs: NotRequired[list]                 # 이번 질문으로 저절로 찾은 문서 조각 [(점수, 조각)]. 글로 바꾸는 건 모델을 부르기 직전 (kei_prompt)
     docs_ok: NotRequired[bool]              # 그때 책장 DB를 읽었는지
+    device_seen: NotRequired[Annotated[bool, or_]]  # 이번 질문에서 PC 문서의 글이 모델에게 갔는지. or_: 한 번 True면 그 문서를 빼도 질문이 끝날 때까지 True
     found_files: NotRequired[Annotated[list, keep_last]]  # 마지막으로 찾은 파일들 [{"device_id", "path"}]
     dropped: NotRequired[Annotated[list, keep_last]]      # 이번 질문에서 빼고 찾은 조건. 비어 있지 않으면 고르기 전에 읽지 않음
     reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total", "stamp"}
@@ -235,6 +236,7 @@ def prepare_question(state, runtime):
         "query_vector": query_vector,
         "docs": widened,
         "docs_ok": db_ok,
+        "device_seen": docs_search.has_device(widened),
         "new_docs": docs_search.next_places(widened),
     }
 
@@ -297,7 +299,7 @@ limit_calls = ModelCallLimitMiddleware(thread_limit=MAX_ROUNDS, exit_behavior="e
 # 도구마다 실행하기 전에 언제 묻는지. tools.ALL에 도구를 더하면 여기에도 꼭 적음 (빠지면 tests/test_permission.py가 실패함)
 # never: 안 물음. DB를 바꾸지 않는 도구만
 # inside: 도구 안에서 늘 스스로 물음 (tools.ask_then). 찾은 내용을 보여 줘야 해서 ask_first가 아니라 도구가 물음
-# reading: 이번 질문에서 파일을 읽을 때만 물음 / always: 늘 물음. 이 둘은 ask_first가 물음
+# reading: 이번 질문에서 파일을 읽거나 PC 문서의 글이 검색됐을 때만 물음 / always: 늘 물음. 이 둘은 ask_first가 물음
 ASK_WHEN = {
     "get_time": "never",
     "calculate": "never",
@@ -322,7 +324,7 @@ WRITE_TOOLS = {name for name, when in ASK_WHEN.items() if when != "never"}  # �
 
 # 이 도구를 실행하기 전에 허락을 받아야 하는지. 읽은 글 속의 부탁에 케이가 속을 수 있어서 코드가 정함
 def needs_permission(request):
-    if ASK_WHEN[request.tool_call["name"]] == "always":
+    if ASK_WHEN[request.tool_call["name"]] == "always" or request.state.get("device_seen"):
         return True
     messages = request.state["messages"]
     now = max(i for i, m in enumerate(messages) if isinstance(m, HumanMessage))
@@ -330,9 +332,12 @@ def needs_permission(request):
                for m in messages[now:] for call in getattr(m, "tool_calls", []))
 
 
+ASK_REASON = "이번 질문에서 케이가 파일이나 PC 문서의 글을 봤을 수 있음. 그 글이 아니라 선생님이 시킨 일이 맞는지 보기"  # 저장할 때 왜 묻는지
+
+
 # DB를 바꾸는 도구 앞에서 멈춤. 멈춘 자리는 WAITING에 남고, chat()이 답을 받아 이어 감
 ask_first = HumanInTheLoopMiddleware(
-    {name: {"allowed_decisions": ["approve", "reject"], "when": needs_permission}
+    {name: {"allowed_decisions": ["approve", "reject"], "when": needs_permission, "description": ASK_REASON}
      for name, when in ASK_WHEN.items() if when in ("reading", "always")},
     interrupt_mode="per_call",  # 도구마다 따로 물음
 )
@@ -512,6 +517,8 @@ REFUSED = "선생님이 확인 창에서 '하지 않기'를 고름"  # 거절했
 # 나중에 휴대폰이나 Unity에서는 버튼을 보여 주는 함수를 만들어 chat()에 넣음
 def ask_in_terminal(call):
     print(f"  [허락] 케이가 하려는 일: {call['name']} -> {call.get('show') or call['args']}")  # show: 실제로 바뀔 내용
+    if call.get("description"):  # 저장할 때만 있음 (ask_first)
+        print(f"  [까닭] {call['description']}")
     if input("  실행할까요? (y/n): ").strip().lower() in ("y", "ㅛ"):  # ㅛ: 한글 상태에서 누른 y
         return {"type": "approve"}
     return {"type": "reject", "message": f"{REFUSED}. 그래서 실행하지 않았고 전과 똑같음. 고장이나 오류가 아님. 다시 부르지 말고, 알겠다고 하기"}
