@@ -36,6 +36,7 @@ import memory
 import tools
 from database import connect
 from migrate import migrate
+from docs_search import without_removed
 from embedding import embed_query
 
 SYSTEM = (Path(__file__).parent / "docs" / "persona.md").read_text(encoding="utf-8") + """
@@ -139,11 +140,6 @@ def files_text(state):
 SHELF_HOW = "일부만 봤음. 뒤를 읽을 때는 find_files로 찾지 않고, 바로 read_more에 문서 번호를 넣음"
 
 
-# 이번 질문에서 책장에서 뺀 문서(removed: 번호들)를 자리 목록에서 지움
-def without_removed(places, removed):
-    return [place for place in places or [] if place["document_id"] not in (removed or [])]
-
-
 # 이어 읽을 수 있는 책장 문서를 프롬프트에 넣을 글로 만듦. '찾아 둔 파일'의 [번호]와 헷갈리지 않게 "문서 11"로 적음
 # 앞에서 본 것과 이번에 저절로 찾은 것을 나눔: "그 문서 뒤에 뭐라고 나와?"로도 상관없는 문서가 나와서, 섞으면 '그 문서'가 어느 것인지 모름
 def shelf_text(state):
@@ -209,7 +205,8 @@ def add_places(old, new):
 # 에이전트가 들고 다니는 state에 케이용 칸을 더함
 class KeiState(AgentState):
     query_vector: NotRequired[list[float]]  # 이번 질문의 벡터
-    docs_text: NotRequired[str]             # 이번 질문으로 찾은 문서 조각
+    docs: NotRequired[list]                 # 이번 질문으로 저절로 찾은 문서 조각 [(점수, 조각)]. 글로 바꾸는 건 모델을 부르기 직전 (kei_prompt)
+    docs_ok: NotRequired[bool]              # 그때 책장 DB를 읽었는지
     found_files: NotRequired[Annotated[list, keep_last]]  # 마지막으로 찾은 파일들 [{"device_id", "path"}]
     dropped: NotRequired[Annotated[list, keep_last]]      # 이번 질문에서 빼고 찾은 조건. 비어 있지 않으면 고르기 전에 읽지 않음
     reading: NotRequired[Annotated[dict, keep_last]]      # 마지막으로 읽으려던 파일 {"device_id", "path", "next", "total", "stamp"}
@@ -236,16 +233,20 @@ def prepare_question(state, runtime):
     widened = docs_search.widen(doc_results)
     return {
         "query_vector": query_vector,
-        "docs_text": docs_search.docs_text(widened, db_ok),
+        "docs": widened,
+        "docs_ok": db_ok,
         "new_docs": docs_search.next_places(widened),
     }
 
 
-# 모델 부를 때마다: 시스템 프롬프트를 새로 만듦
+# 모델 부를 때마다: 시스템 프롬프트를 새로 만듦. 이번 질문에서 책장에서 뺀 문서의 조각은 넣지 않음
 @dynamic_prompt
 def kei_prompt(request):
-    return build_system(request.state["query_vector"], request.state["docs_text"],
-                        files_text(request.state) + shelf_text(request.state))
+    state = request.state
+    removed = state.get("removed_docs") or []
+    docs = [(score, chunk) for score, chunk in state["docs"] if chunk["document_id"] not in removed]
+    return build_system(state["query_vector"], docs_search.docs_text(docs, state["docs_ok"]),
+                        files_text(state) + shelf_text(state))
 
 
 HISTORY_TURNS = 10  # 이번 질문 앞의 예전 대화를 모델에 몇 번(질문과 대답 한 쌍)까지 보낼지

@@ -355,8 +355,9 @@ def read_more(
     if reading and document_id in (0, reading.get("document_id")):
         return read_part(runtime, reading, 0 if from_start else reading["next"])
     # 앞 질문에서 본 자리가 먼저: "이어서"는 앞에서 보던 곳을 말하므로
-    seen = runtime.state.get("seen_docs") or []
-    places = docs_search.merge_places(seen, runtime.state.get("new_docs") or [])
+    removed = runtime.state.get("removed_docs")
+    seen = docs_search.without_removed(runtime.state.get("seen_docs"), removed)
+    places = docs_search.merge_places(seen, docs_search.without_removed(runtime.state.get("new_docs"), removed))
     for place in places:
         if place["document_id"] == document_id:
             return read_part(runtime, {**place, "stamp": place["revision"]}, 0 if from_start else place["next"])
@@ -447,7 +448,7 @@ def index_file(runtime: ToolRuntime, number: Annotated[int, "'찾아 둔 파일'
         return f"책장 DB에 연결할 수 없어 지금은 넣지 못함. {path}: 파일은 있음", False
 
 ORIGINALS = {  # shelf.original_state의 결과 → 뺀 뒤에 되살릴 수 있는지. 허락 창과 도구 결과에 적음
-    "here": "원본 파일은 그 자리에 있어서, 다시 넣으면 되살아남",
+    "here": "원본 파일은 그 자리에 있음. 다시 넣으면 그때 파일을 검사한 뒤 되살아남",
     "gone": "주의: 원본 파일이 없어져서 다시 넣을 수 없음. 빼면 지금은 되살릴 방법이 없음",
     "elsewhere": "원본 파일이 다른 기기에 있어서, 아직 있는지는 모름",
     "unknown": "원본 파일이 아직 있는지 확인하지 못함. 드라이브가 빠졌거나 열 수 없는 폴더임",

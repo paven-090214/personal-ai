@@ -161,6 +161,11 @@ def merge_places(first, second):
     return first + [place for place in second if place["document_id"] not in known]
 
 
+# 이번 질문에서 책장에서 뺀 문서(removed: 번호들)를 자리 목록에서 지움
+def without_removed(places, removed):
+    return [place for place in places or [] if place["document_id"] not in (removed or [])]
+
+
 # 책장 문서를 start번 조각부터 읽음 → files.read와 같은 모양 {"status": 결과, ...}. start가 None이면 끝까지 읽은 문서
 # stamp: 찾았을 때의 판 번호(revision). 지금과 다르면 조각 번호가 밀렸을 수 있어 처음부터 읽음. None이면 처음 읽는 문서라 견주지 않음
 # ok: 읽음 / end: 더 읽을 것이 없음 / missing: 책장에서 빠짐 / offline: DB에 연결 안 됨

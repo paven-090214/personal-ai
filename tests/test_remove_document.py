@@ -26,7 +26,7 @@ def talk(monkeypatch, note):
     add(note)
     monkeypatch.setattr(chat, "embed_query", lambda text: [0.0])
     monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([], True))
-    monkeypatch.setattr(chat, "build_system", lambda *args: run.prompts.append(args[2]) or "시스템")
+    monkeypatch.setattr(chat, "build_system", lambda *args: run.prompts.append(args[1] + args[2]) or "시스템")
 
     def run(rounds, answers=(), kept=None, last=AIMessage("끝")):
         replies = [AIMessage("", tool_calls=[{"name": name, "args": args, "id": f"{i}-{j}"}
@@ -40,7 +40,7 @@ def talk(monkeypatch, note):
             shown.append(call["show"])
             return {"type": "approve"} if left.pop(0) else {"type": "reject", "message": chat.REFUSED}
 
-        run.prompts = []  # 모델을 부를 때마다 프롬프트에 넣은 파일과 책장 문서 글
+        run.prompts = []  # 모델을 부를 때마다 프롬프트에 넣은 책장 조각, 파일, 책장 문서 글
         reply = chat.chat(chat.create_kei_agent(), messages, "질문", {} if kept is None else kept, answer)
         assert reply == (None if last is CUT else "끝")
         results = [m for m in messages if m["role"] == "tool"]
@@ -144,3 +144,29 @@ def test_둘을_함께_빼면_둘_다_지움(talk, note):
     kept = {"seen_docs": [place(0), place(1), place(7)]}
     talk([[REMOVE, ("remove_document", {"document_id": 1})]], [True, True], kept)
     assert kept["seen_docs"] == [place(7)]
+
+
+def chunk(number):
+    return 1.0, {"document_id": number, "revision": 1, "chunk_index": 0, "path": f"{number}.md", "location": "",
+                 "content": f"본문{number}", "similarity": 0.9}
+
+
+# 저절로 찾은 조각의 본문도, 뺀 바로 뒤에 모델을 다시 부를 때 프롬프트에 없음. 거절하면 남음
+@pytest.mark.parametrize("yes", [True, False])
+def test_뺀_문서의_본문은_바로_프롬프트에서_빠짐(talk, monkeypatch, yes):
+    monkeypatch.setattr(chat.docs_search, "search_docs", lambda query, vector: ([chunk(0), chunk(7)], True))
+    monkeypatch.setattr(documents, "neighbors", lambda chunks: [])
+    talk([[REMOVE]], [yes])
+    before, after = talk.prompts
+    assert "본문0" in before and "본문7" in before
+    assert ("본문0" in after) == (not yes) and "본문7" in after
+
+
+# 1번 문서로 시험함: read_more에서 0은 문서 번호가 아니라 "읽던 것 이어서"라는 뜻
+def test_뺀_문서는_이어_읽을_후보로_알려_주지_않음(talk, note):
+    other = note.with_name("둘째.md")
+    other.write_text("스레드", encoding="utf-8")
+    add(other)
+    kept = {"seen_docs": [place(1), place(7)]}
+    shown, texts, changed = talk([[("remove_document", {"document_id": 1})], [("read_more", {})]], [True], kept)
+    assert changed[0] is True and "문서 7" in texts[1] and "문서 1" not in texts[1]
